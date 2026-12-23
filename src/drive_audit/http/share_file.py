@@ -92,7 +92,9 @@ def handle(
 
         is_folder = metadata.get("mimeType") == FOLDER_MIME_TYPE
         if metadata.get("driveId") != drive_config.drive_id:
-            key = "folder_outside_drive" if is_folder else "share_file_outside_drive"
+            key = "share_file_outside_drive"
+            if is_folder and share_file_config.order_folders:
+                key = "folder_outside_drive"
             handler.send_json(200, {"answer": handler.translate(key)})
             return
 
@@ -110,6 +112,8 @@ def handle(
         # this line carries no file name.
         parents = metadata.get("parents")
         if is_folder:
+            if metadata.get("trashed"):
+                raise LocalizedError("folder_not_found")
             ensure_order_folder(
                 planfix_client, service, drive_config, file_id, parents, contact_id
             )

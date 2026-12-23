@@ -1,3 +1,8 @@
+from types import SimpleNamespace
+
+import pytest
+from googleapiclient.errors import HttpError
+
 from drive_audit.drive_cache import ListFolderChildrenCache
 from drive_audit.drive_files import DriveFiles
 from drive_audit.drive_permissions import DrivePermissions
@@ -285,6 +290,7 @@ def test_get_file_metadata_asks_for_mime_type():
     assert metadata["mimeType"] == "text/plain"
     assert files_api.get_calls[0]["fileId"] == "file1"
     assert "mimeType" in files_api.get_calls[0]["fields"]
+    assert "trashed" in files_api.get_calls[0]["fields"]
     assert files_api.get_calls[0]["supportsAllDrives"] is True
 
 
@@ -294,3 +300,37 @@ def test_find_child_folder_escapes_the_name_in_the_query():
     DriveFiles(_FakeService(files_api)).find_child_folder("parent", "O'Brien \\ Co", "")
 
     assert "name = 'O\\'Brien \\\\ Co'" in files_api.calls[0]["q"]
+
+
+@pytest.mark.parametrize(
+    "response, expected",
+    [
+        ({"files": []}, False),
+        ({"files": [{"id": "ver2"}]}, True),
+        # Drive may return an empty page before the end: not proven empty.
+        ({"files": [], "nextPageToken": "more"}, True),
+    ],
+)
+def test_has_subfolders(response, expected):
+    files_api = _FakeFilesList([response])
+    files = DriveFiles(_FakeService(files_api), ListFolderChildrenCache())
+
+    assert files.has_subfolders("order", "drive") is expected
+    [call] = files_api.calls
+    assert "'order' in parents" in call["q"]
+    assert "application/vnd.google-apps.folder" in call["q"]
+    assert "trashed = false" in call["q"]
+    assert call["driveId"] == "drive"
+
+
+def test_has_subfolders_raises_when_the_list_fails():
+    """list_folder_children hides the error; here it would open a whole tree."""
+
+    class Failing:
+        def list(self, **kwargs):
+            raise HttpError(SimpleNamespace(status=500, reason="Backend error"), b"no")
+
+    files = DriveFiles(_FakeService(Failing()), ListFolderChildrenCache())
+
+    with pytest.raises(HttpError):
+        files.has_subfolders("order", "drive")

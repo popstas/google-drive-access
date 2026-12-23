@@ -16,7 +16,7 @@ from .google_client import (
     find_child_folder,
     get_file_metadata,
     get_file_permissions,
-    list_folder_children,
+    has_subfolders,
 )
 from .http_utils import LocalizedError
 from .model import DriveConfig
@@ -311,10 +311,7 @@ def ensure_order_folder(
     if parents == [drive_config.drive_id]:
         raise LocalizedError("share_folder_is_client_folder")
     ensure_client_file(planfix_client, drive_service, drive_config, parents, contact_id)
-    children = list_folder_children(
-        drive_service, folder_id, drive_config.drive_id, cache_timeout_seconds=0
-    )
-    if any(child.get("mimeType") == FOLDER_MIME_TYPE for child in children):
+    if has_subfolders(drive_service, folder_id, drive_config.drive_id):
         raise LocalizedError("share_folder_has_subfolders")
 
 

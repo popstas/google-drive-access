@@ -56,7 +56,7 @@ class DriveFiles:
             .get(
                 fileId=file_id,
                 supportsAllDrives=True,
-                fields="id, name, mimeType, driveId, parents",
+                fields="id, name, mimeType, driveId, parents, trashed",
             )
             .execute(num_retries=DRIVE_API_NUM_RETRIES)
         )
@@ -174,6 +174,24 @@ class DriveFiles:
                 "Failed to search for folder {} under {}: {}", name, parent_id, error
             )
             raise
+
+    def has_subfolders(self, folder_id: str, drive_id: str) -> bool:
+        """Raise on a failed request: access is granted on a False answer."""
+        response = (
+            self._service.files()
+            .list(
+                **self._build_drive_scoping_kwargs(drive_id),
+                q=(
+                    f"'{folder_id}' in parents and "
+                    "mimeType = 'application/vnd.google-apps.folder' and "
+                    "trashed = false"
+                ),
+                pageSize=1,
+                fields="nextPageToken, files(id)",
+            )
+            .execute(num_retries=DRIVE_API_NUM_RETRIES)
+        )
+        return bool(response.get("files") or response.get("nextPageToken"))
 
     def create_folder(self, parent_id: str, name: str, drive_id: str) -> Dict[str, Any]:
         # Normalize the folder name to ensure consistent Unicode representation

@@ -41,6 +41,7 @@ __all__ = [
     "find_child_folder",
     "get_drive_info",
     "get_file_metadata",
+    "has_subfolders",
     "get_file_permissions",
     "get_item_info",
     "get_service",
@@ -79,6 +80,11 @@ def find_child_folder(
 ) -> Optional[Dict[str, Any]]:
     facade = _with_facade(service)
     return facade.files.find_child_folder(parent_id, name, drive_id)
+
+
+def has_subfolders(service, folder_id: str, drive_id: str) -> bool:
+    facade = _with_facade(service)
+    return facade.files.has_subfolders(folder_id, drive_id)
 
 
 def create_folder(service, parent_id: str, name: str, drive_id: str) -> Dict[str, Any]:
