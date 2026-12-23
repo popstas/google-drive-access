@@ -7,7 +7,7 @@ Route handlers for the HTTP server. Each route lives in its own module.
 - `handler.py` — `create_handler()` factory, `AccessHandler` class with `do_POST` dispatch, `_log_request`, `_format_accounts`
 - `set_client_folder_access.py` — handles `/set_client_folder_access` POST route
 - `create_client_folder.py` — handles `/create_client_folder` POST route
-- `share_file.py` — handles `/share_file` POST route (shares a file via "anyone with the link"; only from a client folder, checked against optional `contact_id`)
+- `share_file.py` — handles `/share_file` POST route (shares a file via "anyone with the link"; only from a client folder, checked against optional `contact_id`; the folder of one order too when `share_file.order_folders` is on)
 - `__init__.py` — re-exports `create_handler`
 
 ## Adding a New Route

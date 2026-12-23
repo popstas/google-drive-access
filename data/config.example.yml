@@ -109,6 +109,11 @@ share_file:
   # остаётся навсегда. Для разовой публичной ссылки есть /share_folder
   # с явным public_access.
   public_client_folder: false
+  # Открывать папку одного заказа по ссылке на просмотр при /share_file.
+  # Выключено - ссылка на папку получает отказ. Срока у такой ссылки нет,
+  # открытые папки пишутся в <output.dir>/shared_folders.csv, закрыть их:
+  # remove_access --csv-file <файл>.
+  order_folders: false
 
 http:
   port: 7587
