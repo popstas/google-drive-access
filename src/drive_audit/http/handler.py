@@ -9,6 +9,7 @@ from ..http_utils import JsonRequestHandler, LocalizedError
 from ..model import DriveConfig, HttpConfig
 from ..planfix_client import PlanfixClient
 from . import create_client_folder as create_client_folder_route
+from . import create_order_folder as create_order_folder_route
 from . import set_client_folder_access as set_client_folder_access_route
 from . import share_file as share_file_route
 from . import share_folder as share_folder_route
@@ -89,6 +90,30 @@ def create_handler(
                 self._apply_lang(payload)
                 self._log_request(payload)
                 create_client_folder_route.handle(
+                    self,
+                    payload,
+                    planfix_client=planfix_client,
+                    service=service,
+                    drive_config=drive_config,
+                    role=role,
+                )
+                return
+
+            if self.path == "/create_order_folder":
+                if not self.authenticate():
+                    return
+
+                try:
+                    payload = self.parse_json_body()
+                except LocalizedError as exc:
+                    self.send_json(
+                        200, {"answer": self.translate(exc.key, **exc.context)}
+                    )
+                    return
+
+                self._apply_lang(payload)
+                self._log_request(payload)
+                create_order_folder_route.handle(
                     self,
                     payload,
                     planfix_client=planfix_client,

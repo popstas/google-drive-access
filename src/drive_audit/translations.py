@@ -45,6 +45,9 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "subfolder_not_found": "Subfolder '{name}' not found in folder",
         "subfolder_not_a_folder": "'{name}' is not a folder",
         "subfolder_not_child": "Subfolder is not inside the client folder",
+        "bad_task_id": "task_id must be a task number: a whole number above zero",
+        "order_folder_access": "Folder for the finished translation: {folder_url} \nEditing opened to: {granted}. Already had it: {existing}",
+        "order_folder_no_account": "Folder for the finished translation is created: {folder_url} \nAccess is not opened: the assignee has no Google account in Planfix. Fill it in and request the folder again",
     },
     "ru": {
         "missing_or_invalid_auth_header": "Отсутствует или некорректный заголовок Authorization",
@@ -88,6 +91,9 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "subfolder_not_found": "Подпапка '{name}' не найдена в папке",
         "subfolder_not_a_folder": "'{name}' не является папкой",
         "subfolder_not_child": "Подпапка не находится в папке клиента",
+        "bad_task_id": "task_id должен быть номером задачи: целое число больше нуля",
+        "order_folder_access": "Папка для готового перевода: {folder_url} \nОткрыто редактирование: {granted}. Уже было открыто: {existing}",
+        "order_folder_no_account": "Папка для готового перевода создана: {folder_url} \nДоступ не открыт: у исполнителя в Планфиксе не заполнен аккаунт Google. Заполните его и запросите папку ещё раз",
     },
 }
 

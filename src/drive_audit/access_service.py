@@ -1,9 +1,11 @@
 """Service-level helpers for Drive and Planfix orchestration."""
 
 import ast
+import csv
 import json
 import re
-from typing import Any, Dict, List, Optional, Set, Tuple, Union
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional, Set, TextIO, Tuple, Union
 from urllib.parse import parse_qs, urlparse
 
 from googleapiclient.errors import HttpError
@@ -173,6 +175,34 @@ def normalize_emails(email: Union[str, List[Any], None]) -> List[str]:
         seen.add(cleaned)
         result.append(cleaned)
     return result
+
+
+def write_permission_row(
+    handle: TextIO,
+    *,
+    contact_id: Optional[int],
+    file_id: str,
+    permission_id: str,
+    permission_email: str,
+    permission_type: str,
+    role: str,
+) -> None:
+    """Append a direct permission to a CSV that remove_access takes it off by."""
+    row = {
+        "shared_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "contact_id": contact_id,
+        "file_id": file_id,
+        "permission_id": permission_id,
+        "permission_email": permission_email,
+        "permission_type": permission_type,
+        "role": role,
+        "inherited": "False",
+        "inherited_from_id": "",
+    }
+    writer = csv.DictWriter(handle, fieldnames=list(row))
+    if handle.tell() == 0:
+        writer.writeheader()
+    writer.writerow(row)
 
 
 def ensure_folder_on_drive(

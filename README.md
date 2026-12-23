@@ -397,6 +397,12 @@ The HTTP server (see `src/drive_audit/server.py`) exposes authenticated endpoint
   - Behavior: requires `drive.writer_subdir` to be set in config. Finds the subfolder by that name inside the folder identified by `folder_url`, verifies it is a direct child folder of the client folder, then grants the configured role to the resolved accounts. When `public_access` is provided, also grants "anyone with the link" permission to the subfolder with the specified role. The `public_subdir` is not created inside this subfolder.
   - Error responses: `writer_subdir_not_configured`, `unable_extract_folder_id`, `subfolder_not_found`, `subfolder_not_a_folder`, `subfolder_not_child`, `folder_outside_drive`, `folder_not_found`, `not_client_folder`, `service_folder`, `folder_of_other_client`.
 
+- `POST /create_order_folder` — Creates `<client folder>/Переводы/<task number>` for a finished translation and lets the translator edit that folder only.
+  - Body fields: `contact_id`, `folder_url` (the client folder), `task_id` (a whole number above zero). Optional: `email` (the translator's Google accounts, a comma-separated string or a list), `lang`. Planfix is not asked for assignees.
+  - Behavior: runs the client folder checks of `/set_client_folder_access` first, then finds or creates the two folders (a repeated call creates nothing) and grants the configured role on the order folder to each account that cannot edit it yet (an inherited `writer`, `fileOrganizer` or `organizer` counts; a `reader` or `commenter` does not). No `anyone` permission is created, and `public_subdir` is not created. Without accounts the folders are created and the answer asks to fill in the Google account.
+  - Response: `answer`, `folder_id`, `folder_url`, `granted_accounts`, `existing_accounts`.
+  - Each grant is appended to `<output.dir>/order_folders.csv`; `remove_access --csv-file <that file>` takes the access off. If the file cannot be opened, nothing is granted.
+  - Error responses: `missing_fields`, `bad_task_id`, `unable_extract_folder_id`, `folder_not_found`, `folder_outside_drive`, `not_client_folder`, `service_folder`, `folder_of_other_client`, `rate_limit_exceeded`, `internal_server_error`.
 - `POST /share_file` — Opens one document, or the folder of one order, to "anyone with the link".
   - Body fields: `document_url`, optional `contact_id`.
   - Behavior: resolves the file id from the url, checks the file lives in the configured shared drive and inside a client folder (below), and grants an `anyone` permission with the role and expiry from the `share_file` config section. A file that already has an `anyone` permission is left as is.
@@ -405,7 +411,7 @@ The HTTP server (see `src/drive_audit/server.py`) exposes authenticated endpoint
   - Owner check: the route climbs from the file to the folder lying directly in the drive root (at most 30 levels). It refuses a file under any `planfix.deniedFolders` folder (`service_folder`), a file in the drive root or in a top folder no contact links to (`file_folder_without_client`), and, when `contact_id` is sent, a folder recorded for another client (`file_of_other_client`; duplicates from `planfix.allowedSharedFolders` pass). Without `contact_id` (absent, `""` or `null`) only the service folder and "some contact holds it" checks run, and a warning is logged. A Planfix or Drive failure refuses. A refusal changes no permissions: an already open file stays open.
   - Error responses: `unable_extract_file_id`, `share_file_not_found`, `share_file_outside_drive`, `share_file_is_folder`, `service_folder`, `file_folder_without_client`, `file_of_other_client`, `folder_outside_drive`; for order folders also `share_folder_without_contact`, `share_folder_is_client_folder`, `share_folder_has_subfolders`.
 
-All `/set_client_folder_access` and `/share_folder` endpoints accept an optional `lang` field (`"en"` or `"ru"`) to override the server's default response language for that request.
+The `/set_client_folder_access`, `/share_folder` and `/create_order_folder` endpoints accept an optional `lang` field (`"en"` or `"ru"`) to override the server's default response language for that request.
 
 ## Output
 Files are saved to the `output.dir` (default `./data`):

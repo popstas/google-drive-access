@@ -5,7 +5,6 @@ a folder link is refused unless `share_file.order_folders` is on, and then only
 the folder of one order is opened, view only.
 """
 
-import csv
 import traceback
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -18,6 +17,7 @@ from ..access_service import (
     ensure_client_file,
     ensure_order_folder,
     extract_file_id,
+    write_permission_row,
 )
 from ..google_client import (
     create_anyone_permission,
@@ -31,24 +31,18 @@ SHARED_FOLDERS_CSV = "shared_folders.csv"
 
 def _record_shared_folder(output_dir: str, folder_id: str, contact_id: int) -> None:
     """List the folder in the CSV that the remove_access command closes links by."""
-    row = {
-        "shared_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        "contact_id": contact_id,
-        "file_id": folder_id,
-        "permission_id": "anyoneWithLink",  # Drive's constant id of this permission
-        "permission_email": "",
-        "permission_type": "anyone",
-        "role": "reader",
-        "inherited": "False",
-        "inherited_from_id": "",
-    }
     with (Path(output_dir) / SHARED_FOLDERS_CSV).open(
         "a", encoding="utf-8", newline=""
     ) as handle:
-        writer = csv.DictWriter(handle, fieldnames=list(row))
-        if handle.tell() == 0:
-            writer.writeheader()
-        writer.writerow(row)
+        write_permission_row(
+            handle,
+            contact_id=contact_id,
+            file_id=folder_id,
+            permission_id="anyoneWithLink",  # Drive's constant id of this permission
+            permission_email="",
+            permission_type="anyone",
+            role="reader",
+        )
 
 
 def handle(
