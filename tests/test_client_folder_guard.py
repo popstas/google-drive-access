@@ -546,6 +546,32 @@ def test_failed_holder_lookup_is_not_cached(world, drive_config, clock):
     assert world.requests
 
 
+def test_partly_loaded_list_is_not_kept(world, drive_config, clock):
+    client = PlanfixClient(planfix_config())
+    world.pages = [page(contact(1, FOLDER_URL)), Response({}, status=500)]
+    with pytest.raises(requests.HTTPError):
+        check(client, drive_config)
+
+    relink(world, contact(1, FOLDER_URL), contact(2, FOLDER_URL))
+    with pytest.raises(LocalizedError):
+        check(client, drive_config)
+
+
+def test_failed_reload_does_not_renew_the_old_list(world, drive_config, clock):
+    client = PlanfixClient(planfix_config())
+    check(client, drive_config)
+
+    clock[0] += 601
+    world.requests.clear()
+    world.pages = [Response({}, status=500)]
+    with pytest.raises(requests.HTTPError):
+        check(client, drive_config)
+
+    relink(world, contact(1, FOLDER_URL), contact(2, FOLDER_URL))
+    with pytest.raises(LocalizedError):
+        check(client, drive_config)
+
+
 def test_create_drops_the_cached_list(monkeypatch, world, drive_config, clock):
     client = PlanfixClient(planfix_config())
     check(client, drive_config)
