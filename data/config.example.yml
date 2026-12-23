@@ -81,6 +81,19 @@ planfix:
   getClientTask:
     url: https://api.example.com/client-task
     token: skldjfh
+  updateContact:
+    url: https://api.example.com/update-contact
+    token: skldjfh
+  # Planfix REST contact/list: finds which contacts hold a folder (field 823).
+  # The token must see every contact. Without this section
+  # /set_client_folder_access and /share_folder refuse all requests.
+  contactList:
+    url: https://example.planfix.com/rest/contact/list
+    token: skldjfh
+  # Known duplicates: a folder several contacts may legitimately share.
+  # Both the requester and every holder must be listed.
+  allowedSharedFolders: {}
+  #   EXAMPLE_FOLDER_ID: [101, 102]
   role: "writer"
   timeout: 120  # Request timeout in seconds
 

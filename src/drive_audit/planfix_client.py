@@ -4,7 +4,14 @@ from typing import Any, Dict, List, Set, Tuple
 import requests
 from loguru import logger
 
+from .http_utils import LocalizedError, extract_folder_id
 from .model import PlanfixConfig
+
+# Contact custom field that holds the link to the client's Drive folder.
+_FOLDER_FIELD_ID = 823
+_CONTACT_PAGE_SIZE = 100
+# Guards against an endpoint that ignores the offset: 100k contacts.
+_MAX_CONTACT_PAGES = 1000
 
 
 class PlanfixClient:
@@ -99,6 +106,72 @@ class PlanfixClient:
         result = response.json()
         logger.debug("Update contact result for {}: {}", contact_id_int, result)
         return result
+
+    @property
+    def allowed_shared_folders(self) -> Dict[str, Set[int]]:
+        return self._config.allowed_shared_folders
+
+    def find_folder_holders(self, folder_id: str) -> Set[int]:
+        """Return ids of all contacts whose folder field links to folder_id.
+
+        Planfix silently ignores "contains" filters, so every contact with a
+        filled field is paged through and compared here. Any doubt about the
+        answer raises: no answer must never read as "nobody holds it".
+        """
+        endpoint = self._config.contact_list
+        if endpoint is None:
+            raise ValueError("planfix.contactList is not configured")
+
+        holders: Set[int] = set()
+        offset = 0
+        field_seen = False
+        for _ in range(_MAX_CONTACT_PAGES):
+            response = requests.post(
+                endpoint.url,
+                headers=self._headers(endpoint.token),
+                json={
+                    "offset": offset,
+                    "pageSize": _CONTACT_PAGE_SIZE,
+                    "fields": f"id,{_FOLDER_FIELD_ID}",
+                    "filters": [
+                        {
+                            "type": 4101,
+                            "field": _FOLDER_FIELD_ID,
+                            "operator": "notequal",
+                            "value": "",
+                        }
+                    ],
+                },
+                timeout=self._config.timeout,
+            )
+            response.raise_for_status()
+            data = response.json()
+            contacts = data.get("contacts")
+            if data.get("result") != "success" or not isinstance(contacts, list):
+                raise ValueError("Unexpected response for contact list")
+            if not contacts:
+                if not field_seen:
+                    raise ValueError("Contact list returned no folder links at all")
+                logger.debug("Folder {} is held by contacts {}", folder_id, holders)
+                return holders
+
+            for contact in contacts:
+                for custom_field in contact.get("customFieldData", []):
+                    if custom_field.get("field", {}).get("id") != _FOLDER_FIELD_ID:
+                        continue
+                    field_seen = True
+                    # One field may carry several links, e.g. on separate lines.
+                    for part in str(custom_field.get("value") or "").split():
+                        try:
+                            linked_id = extract_folder_id(part)
+                        except LocalizedError:
+                            continue
+                        if linked_id == folder_id:
+                            holders.add(int(contact["id"]))
+            # A short page is not necessarily the last one; stepping by the
+            # received count can only overlap, never skip.
+            offset += len(contacts)
+        raise ValueError("Contact list did not end")
 
     @staticmethod
     def collect_assignee_ids(

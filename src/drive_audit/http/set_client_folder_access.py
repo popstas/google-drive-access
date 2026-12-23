@@ -6,6 +6,7 @@ from typing import Any, Dict
 from loguru import logger
 
 from ..access_service import (
+    ensure_client_folder,
     extract_folder_id,
     get_task_and_assignees,
     grant_access,
@@ -70,6 +71,9 @@ def handle(
                 )
                 return
 
+        ensure_client_folder(
+            planfix_client, service, drive_config, folder_id, contact_id
+        )
         access_report = grant_access(
             planfix_client,
             service,

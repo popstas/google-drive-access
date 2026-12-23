@@ -3,7 +3,7 @@
 import ast
 import json
 import re
-from typing import Any, Dict, List, Tuple, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 from urllib.parse import parse_qs, urlparse
 
 from googleapiclient.errors import HttpError
@@ -17,9 +17,11 @@ from .google_client import (
     get_file_metadata,
     get_file_permissions,
 )
-from .http_utils import LocalizedError
+from .http_utils import LocalizedError, extract_folder_id
 from .model import DriveConfig
 from .planfix_client import PlanfixClient
+
+FOLDER_MIME_TYPE = "application/vnd.google-apps.folder"
 
 
 def extract_file_id(document_url: str) -> str:
@@ -36,19 +38,6 @@ def extract_file_id(document_url: str) -> str:
         return match.group(1)
 
     raise LocalizedError("unable_extract_file_id")
-
-
-def extract_folder_id(folder_url: str) -> str:
-    parsed = urlparse(folder_url)
-    query_params = parse_qs(parsed.query)
-    if "id" in query_params and query_params["id"]:
-        return query_params["id"][0]
-
-    match = re.search(r"/folders/([A-Za-z0-9_-]+)", parsed.path)
-    if match:
-        return match.group(1)
-
-    raise LocalizedError("unable_extract_folder_id")
 
 
 def parse_assignee_ids(assignee_id: Any) -> List[str]:
@@ -173,7 +162,7 @@ def normalize_emails(email: Union[str, List[Any], None]) -> List[str]:
 
 def ensure_folder_on_drive(
     drive_service, drive_config: DriveConfig, folder_id: str
-) -> None:
+) -> Optional[Dict[str, Any]]:
     """Refuse a folder the service account cannot manage.
 
     A folder in someone's My Drive (or on another shared drive) is visible
@@ -193,6 +182,39 @@ def ensure_folder_on_drive(
 
     if metadata.get("driveId") != drive_config.drive_id:
         raise LocalizedError("folder_outside_drive")
+    return metadata
+
+
+def ensure_client_folder(
+    planfix_client: PlanfixClient,
+    drive_service,
+    drive_config: DriveConfig,
+    folder_id: str,
+    contact_id: int,
+) -> None:
+    """Refuse a folder that is not this contact's own client folder.
+
+    The folder link comes from a CRM field a manager can type anything into,
+    so call this before writing to Drive or granting anything.
+    """
+    metadata = ensure_folder_on_drive(drive_service, drive_config, folder_id)
+
+    # Client folders sit directly in the drive root. The root itself has no
+    # parents, and granting it would open every client folder at once.
+    if metadata is not None and (
+        metadata.get("parents") != [drive_config.drive_id]
+        or metadata.get("mimeType") != FOLDER_MIME_TYPE
+    ):
+        raise LocalizedError("not_client_folder")
+
+    holders = planfix_client.find_folder_holders(folder_id)
+    others = holders - {contact_id}
+    allowed = planfix_client.allowed_shared_folders.get(folder_id, set())
+    if others and not (contact_id in allowed and holders <= allowed):
+        raise LocalizedError(
+            "folder_of_other_client",
+            contacts=", ".join(str(holder) for holder in sorted(others)),
+        )
 
 
 def grant_access(

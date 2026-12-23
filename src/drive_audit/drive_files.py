@@ -56,7 +56,7 @@ class DriveFiles:
             .get(
                 fileId=file_id,
                 supportsAllDrives=True,
-                fields="id, name, mimeType, driveId",
+                fields="id, name, mimeType, driveId, parents",
             )
             .execute(num_retries=DRIVE_API_NUM_RETRIES)
         )
