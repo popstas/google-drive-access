@@ -5,12 +5,14 @@ import dataclasses
 import pytest
 import requests
 
+from drive_audit.access_service import ensure_client_folder
 from drive_audit.config_loader import build_planfix_config
 from drive_audit.http import (
     create_client_folder,
     set_client_folder_access,
     share_folder,
 )
+from drive_audit.http_utils import LocalizedError
 from drive_audit.model import DriveConfig
 from drive_audit.planfix_client import PlanfixClient
 from drive_audit.translations import translate
@@ -386,7 +388,7 @@ def test_unparseable_value_of_another_contact_blocks_nobody(world, drive_config)
     assert world.writes == ["grant_access"]
 
 
-def create(monkeypatch, world, drive_config, existing, config=None):
+def create(monkeypatch, world, drive_config, existing, config=None, client=None):
     monkeypatch.setattr(
         "drive_audit.http.create_client_folder.get_task_and_assignees",
         lambda client, contact_id: (7, []),
@@ -404,7 +406,7 @@ def create(monkeypatch, world, drive_config, existing, config=None):
     create_client_folder.handle(
         handler,
         {"contact_id": 1, "folder_name": "Client Name"},
-        planfix_client=PlanfixClient(config or planfix_config()),
+        planfix_client=client or PlanfixClient(config or planfix_config()),
         service=object(),
         drive_config=drive_config,
         role="writer",
@@ -458,3 +460,97 @@ def test_create_names_the_duplicate_contact(monkeypatch, world, drive_config):
     )
 
     assert handler.answer.endswith(DUPLICATE_NOTE)
+
+
+def check(client, drive_config, contact_id=1, folder_id=FOLDER):
+    return ensure_client_folder(client, object(), drive_config, folder_id, contact_id)
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr("drive_audit.planfix_client.time", lambda: now[0])
+    return now
+
+
+def relink(world, *contacts):
+    """Planfix field changed; forget the recorded requests."""
+    world.requests.clear()
+    world.pages = [page(*contacts)]
+
+
+def test_own_folder_is_answered_from_cache_until_it_expires(world, drive_config, clock):
+    client = PlanfixClient(planfix_config())
+    check(client, drive_config)
+
+    relink(world, contact(1, FOLDER_URL))
+    clock[0] += 599
+    check(client, drive_config)
+    assert world.requests == []
+
+    clock[0] += 2
+    check(client, drive_config)
+    assert world.requests
+
+
+def test_listed_duplicate_is_answered_from_cache(world, drive_config, clock):
+    world.pages = [page(contact(1, FOLDER_URL), contact(2, FOLDER_URL))]
+    client = PlanfixClient(planfix_config(allowed=ALLOWED))
+    check(client, drive_config)
+
+    world.requests.clear()
+    assert check(client, drive_config, contact_id=2) == [1, 2]
+    assert world.requests == []
+
+
+def test_refusal_is_never_given_from_a_stale_list(world, drive_config, clock):
+    world.pages = [page(contact(1, FOLDER_URL), contact(2, FOLDER_URL))]
+    client = PlanfixClient(planfix_config())
+    with pytest.raises(LocalizedError):
+        check(client, drive_config)
+
+    relink(world, contact(1, FOLDER_URL))  # the wrong link was removed
+    assert check(client, drive_config) == []
+
+    relink(world, contact(1, FOLDER_URL), contact(3, url("third")))
+    with pytest.raises(LocalizedError):
+        check(client, drive_config, contact_id=3)
+    assert [body["offset"] for _, _, body in world.requests] == [0, 2]
+
+
+def test_folder_new_to_the_contact_is_looked_up_again(world, drive_config, clock):
+    client = PlanfixClient(planfix_config())
+    check(client, drive_config)
+
+    # not in the cached list at all, then recorded by someone else since
+    relink(world, contact(1, FOLDER_URL), contact(2, url("fresh")))
+    with pytest.raises(LocalizedError):
+        check(client, drive_config, folder_id="fresh")
+    assert world.requests
+
+    # held by contact 1 in the cache, requested by contact 4 who just linked it
+    relink(world, contact(1, FOLDER_URL))
+    with pytest.raises(LocalizedError):
+        check(client, drive_config, contact_id=4)
+    assert world.requests
+
+
+def test_failed_holder_lookup_is_not_cached(world, drive_config, clock):
+    client = PlanfixClient(planfix_config())
+    world.pages = [Response({}, status=500)]
+    with pytest.raises(requests.HTTPError):
+        check(client, drive_config)
+
+    relink(world, contact(1, FOLDER_URL))
+    check(client, drive_config)
+    assert world.requests
+
+
+def test_create_drops_the_cached_list(monkeypatch, world, drive_config, clock):
+    client = PlanfixClient(planfix_config())
+    check(client, drive_config)
+    create(monkeypatch, world, drive_config, None, client=client)
+
+    relink(world, contact(1, FOLDER_URL))
+    check(client, drive_config)
+    assert world.requests

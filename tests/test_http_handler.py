@@ -97,7 +97,7 @@ def test_set_client_folder_access_missing_fields(
 
 
 def test_create_client_folder_existing(monkeypatch, drive_config, http_config):
-    planfix_client = SimpleNamespace(calls=[])
+    planfix_client = SimpleNamespace(calls=[], forget_folder_index=lambda: None)
     service = object()
     handler = build_handler(planfix_client, service, http_config, drive_config)
 
