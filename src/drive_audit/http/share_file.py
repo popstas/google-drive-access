@@ -38,8 +38,9 @@ def handle(
         )
         return
 
-    document_url = str(payload["document_url"])
+    document_url = None  # logged by the refusals below
     try:
+        document_url = str(payload["document_url"])
         contact_id = payload.get("contact_id")
         if contact_id in (None, ""):
             contact_id = None

@@ -651,9 +651,13 @@ def tree(monkeypatch, world):
 
     for module in ("access_service", "http.share_file"):
         monkeypatch.setattr(f"drive_audit.{module}.get_file_metadata", metadata)
-    monkeypatch.setattr(
-        "drive_audit.http.share_file.get_file_permissions", lambda *args: []
-    )
+    world.permissions, world.permission_reads = [], []
+
+    def permissions(service, file_id):
+        world.permission_reads.append(file_id)
+        return world.permissions
+
+    monkeypatch.setattr("drive_audit.http.share_file.get_file_permissions", permissions)
     monkeypatch.setattr(
         "drive_audit.http.share_file.create_anyone_permission",
         lambda *args: world.writes.append("anyone"),
@@ -685,6 +689,7 @@ def share_one_file(drive_config, config=None, client=None, **payload):
 def assert_refused(world, warnings, handler, answer, key):
     assert handler.answer == answer
     assert "anyone" not in world.writes
+    assert world.permission_reads == []
     refusals = [line for line in warnings if key in line]
     assert refusals and FILE_URL in refusals[0]
     assert "Secret name" not in "".join(warnings)
@@ -757,12 +762,10 @@ def test_folder_nobody_holds_refuses_the_file(
 
 @pytest.mark.parametrize("permissions", [[], [{"type": "anyone", "role": "reader"}]])
 def test_file_of_another_client_is_refused(
-    monkeypatch, world, tree, drive_config, warnings, permissions
+    world, tree, drive_config, warnings, permissions
 ):
     # An already open file is refused too, and keeps its permission.
-    monkeypatch.setattr(
-        "drive_audit.http.share_file.get_file_permissions", lambda *args: permissions
-    )
+    world.permissions = permissions
     world.pages = [page(contact(2, FOLDER_URL))]
 
     handler = share_one_file(drive_config, contact_id="1")
@@ -852,3 +855,18 @@ def test_planfix_error_log_has_no_token(monkeypatch, world, tree, drive_config):
     log = "".join(messages)
     assert "ConnectionError: down" in log
     assert "list-token" not in log
+
+
+def test_body_that_is_not_an_object_gets_an_answer(drive_config):
+    handler = Handler()
+
+    share_file.handle(
+        handler,
+        ["document_url"],
+        planfix_client=object(),
+        service=object(),
+        drive_config=drive_config,
+        share_file_config=ShareFileConfig(days=90, role="commenter"),
+    )
+
+    assert handler.answer == translate("ru", "internal_server_error")
