@@ -90,6 +90,10 @@ planfix:
   contactList:
     url: https://example.planfix.com/rest/contact/list
     token: skldjfh
+  # How many hours the contact/list answer may still confirm a contact's own
+  # folder, together with that contact's card read at request time (contact/{id}
+  # next to the url above). 0 - off: the list is reused for 10 minutes only.
+  contactListMaxAgeHours: 24
   # Known duplicates: a folder several contacts may legitimately share.
   # Both the requester and every holder must be listed.
   allowedSharedFolders: {}

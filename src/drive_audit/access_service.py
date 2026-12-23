@@ -250,7 +250,9 @@ def folder_holders(
             return bool(holders)
         return contact_id in holders and (holders == {contact_id} or holders <= allowed)
 
-    holders = planfix_client.find_folder_holders(folder_id, cached_ok=is_own)
+    holders = planfix_client.find_folder_holders(
+        folder_id, cached_ok=is_own, contact_id=contact_id
+    )
     if contact_id is None or (contact_id in allowed and holders <= allowed):
         return holders, set()
     return holders, holders - {contact_id}

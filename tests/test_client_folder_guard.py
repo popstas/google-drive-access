@@ -9,7 +9,7 @@ import requests
 from googleapiclient.errors import HttpError
 from loguru import logger
 
-from drive_audit.access_service import ensure_client_folder
+from drive_audit.access_service import ensure_client_folder, folder_holders
 from drive_audit.commands.remove_access import remove_access
 from drive_audit.config_loader import build_planfix_config
 from drive_audit.http import (
@@ -60,6 +60,8 @@ class Response:
             raise requests.HTTPError(f"{self.status}")
 
     def json(self):
+        if isinstance(self._data, Exception):
+            raise self._data
         return self._data
 
 
@@ -78,7 +80,11 @@ def page(*contacts):
     return Response({"result": "success", "contacts": list(contacts)})
 
 
-def planfix_config(allowed=None, contact_list=True, denied=None):
+def card(contact_id, value):
+    return Response({"result": "success", "contact": contact(contact_id, value)})
+
+
+def planfix_config(allowed=None, contact_list=True, denied=None, **extra):
     endpoint = {"url": "https://planfix.example.com/x", "token": "t"}
     section = {
         name: endpoint
@@ -94,6 +100,7 @@ def planfix_config(allowed=None, contact_list=True, denied=None):
         section["allowedSharedFolders"] = allowed
     if denied is not None:
         section["deniedFolders"] = denied
+    section.update(extra)
     return build_planfix_config({"planfix": section})
 
 
@@ -137,6 +144,17 @@ def world(monkeypatch):
         return state.pages[index] if index < len(state.pages) else page()
 
     monkeypatch.setattr("drive_audit.planfix_client.requests.post", fake_post)
+    state.cards, state.card_reads = {}, []
+
+    def fake_get(card_url, headers, params, timeout):
+        state.card_reads.append((card_url, headers, params, timeout))
+        contact_id = int(card_url.rsplit("/", 1)[1])
+        answer = state.cards.get(contact_id, Response({}, status=400))
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr("drive_audit.planfix_client.requests.get", fake_get)
     monkeypatch.setattr(
         "drive_audit.access_service.get_file_metadata",
         lambda service, file_id: state.metadata,
@@ -581,14 +599,166 @@ def test_failed_reload_does_not_renew_the_old_list(world, drive_config, clock):
         check(client, drive_config)
 
 
-def test_create_drops_the_cached_list(monkeypatch, world, drive_config, clock):
-    client = PlanfixClient(planfix_config())
-    check(client, drive_config)
-    create(monkeypatch, world, drive_config, None, client=client)
+def aged_client(world, clock, age=601, listed=(1,), **config):
+    """A client whose list, holding FOLDER for `listed`, is `age` seconds old."""
+    world.pages = [page(*[contact(holder, FOLDER_URL) for holder in listed])]
+    client = PlanfixClient(planfix_config(**config))
+    client.find_folder_holders(FOLDER, cached_ok=bool)
+    clock[0] += age
+    relink(world, *[contact(holder, FOLDER_URL) for holder in listed])
+    world.cards = {1: card(1, FOLDER_URL)}
+    return client
 
-    relink(world, contact(1, FOLDER_URL))
+
+@pytest.mark.parametrize("age, timeout, used", [(601, 120, 10), (86399, 5, 5)])
+def test_own_card_confirms_an_old_list(world, drive_config, clock, age, timeout, used):
+    client = aged_client(world, clock, age, timeout=timeout)
+
+    assert check(client, drive_config) == []
+    assert world.requests == []
+    [(card_url, headers, params, card_timeout)] = world.card_reads
+    assert card_url == "https://planfix.example.com/rest/contact/1"
+    assert headers["Authorization"] == "Bearer list-token"
+    assert params == {"fields": "id,823"}
+    assert card_timeout == used
+
+
+@pytest.mark.parametrize(
+    "age, config",
+    [
+        (86401, {}),
+        (3601, {"contactListMaxAgeHours": 1}),
+        (601, {"contactListMaxAgeHours": 0}),
+        (601, {"contactList": {"url": "https://planfix.example.com/x", "token": "t"}}),
+    ],
+)
+def test_full_list_is_read_without_the_card(world, drive_config, clock, age, config):
+    client = aged_client(world, clock, age, **config)
+
     check(client, drive_config)
+
     assert world.requests
+    assert world.card_reads == []
+
+
+def test_card_without_the_folder_is_decided_on_a_full_list(world, drive_config, clock):
+    client = aged_client(world, clock)
+    world.cards = {1: card(1, url("other"))}
+    relink(world, contact(2, FOLDER_URL))
+
+    with pytest.raises(LocalizedError):
+        check(client, drive_config)
+
+
+@pytest.mark.parametrize("still_there", [True, False])
+def test_foreign_holder_of_an_old_list_is_looked_up_again(
+    world, drive_config, clock, still_there
+):
+    client = aged_client(world, clock, listed=(1, 2))
+    if not still_there:
+        relink(world, contact(1, FOLDER_URL))
+
+    if still_there:
+        with pytest.raises(LocalizedError):
+            check(client, drive_config)
+    else:
+        assert check(client, drive_config) == []
+    assert world.requests
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        requests.exceptions.InvalidHeader("Bearer list-token"),
+        requests.Timeout(),
+        Response(card(1, FOLDER_URL).json(), status=400),
+        Response(card(1, FOLDER_URL).json(), status=403),
+        Response({**card(1, FOLDER_URL).json(), "result": "fail"}),
+        Response(ValueError("not JSON")),
+        card(2, FOLDER_URL),
+    ],
+)
+def test_unreadable_card_leaves_the_decision_to_the_full_list(
+    world, drive_config, clock, warnings, answer
+):
+    client = aged_client(world, clock)
+    world.cards = {1: answer}
+
+    assert check(client, drive_config) == []
+    assert world.requests
+
+    clock[0] += 601
+    relink(world, contact(2, FOLDER_URL))
+    with pytest.raises(LocalizedError):
+        check(client, drive_config)
+    assert len(world.card_reads) == 2
+    assert "card not read" in warnings[0]
+    assert "list-token" not in "".join(warnings)
+
+
+def test_without_contact_an_old_list_is_not_used(world, clock):
+    client = aged_client(world, clock)
+
+    folder_holders(client, FOLDER, None)
+
+    assert world.requests
+    assert world.card_reads == []
+
+
+def test_listed_duplicate_is_confirmed_by_its_card(world, drive_config, clock):
+    client = aged_client(world, clock, listed=(1, 2), allowedSharedFolders=ALLOWED)
+    world.cards = {2: card(2, FOLDER_URL)}
+
+    assert check(client, drive_config, contact_id=2) == [1, 2]
+    assert world.requests == []
+
+
+def test_created_folder_is_confirmed_by_the_card(
+    monkeypatch, world, drive_config, clock
+):
+    client = aged_client(world, clock, age=0)
+    create(monkeypatch, world, drive_config, None, client=client)
+    world.cards = {1: card(1, url("new")), 3: card(3, url("new"))}
+
+    assert check(client, drive_config, folder_id="new") == []
+    assert world.requests == []
+    assert len(world.card_reads) == 1  # the list alone is no longer fresh
+
+    relink(world, contact(1, url("new")), contact(3, url("new")))
+    with pytest.raises(LocalizedError):
+        check(client, drive_config, contact_id=3, folder_id="new")
+    assert world.requests
+
+
+def test_new_holder_does_not_replace_the_old_ones(world, drive_config, clock):
+    client = aged_client(world, clock, listed=(2,))
+    client.remember_folder_holder(FOLDER, 1)
+
+    with pytest.raises(LocalizedError):
+        check(client, drive_config)
+    assert world.requests
+
+
+def test_card_is_not_enough_before_the_list_is_loaded(world, drive_config, clock):
+    client = PlanfixClient(planfix_config())
+    client.remember_folder_holder(FOLDER, 1)
+    world.cards = {1: card(1, FOLDER_URL)}
+
+    check(client, drive_config)
+
+    assert world.requests
+    assert world.card_reads == []
+
+
+def test_contact_list_max_age_config():
+    assert planfix_config().contact_list_max_age_hours == 24
+    assert planfix_config(contactListMaxAgeHours=0).contact_list_max_age_hours == 0
+
+
+@pytest.mark.parametrize("value", [-1, "24", None, True, float("nan")])
+def test_bad_contact_list_max_age_is_rejected(value):
+    with pytest.raises(ValueError, match="contactListMaxAgeHours"):
+        planfix_config(contactListMaxAgeHours=value)
 
 
 SERVICE_FOLDER = "Это служебная папка, а не папка клиента"
