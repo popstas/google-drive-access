@@ -1,22 +1,27 @@
 """Access is granted only to the contact's own client folder."""
 
 import dataclasses
+from types import SimpleNamespace
 
 import pytest
 import requests
+from googleapiclient.errors import HttpError
+from loguru import logger
 
 from drive_audit.access_service import ensure_client_folder
 from drive_audit.config_loader import build_planfix_config
 from drive_audit.http import (
     create_client_folder,
     set_client_folder_access,
+    share_file,
     share_folder,
 )
 from drive_audit.http_utils import LocalizedError
-from drive_audit.model import DriveConfig
+from drive_audit.model import DriveConfig, ShareFileConfig
 from drive_audit.planfix_client import PlanfixClient
 from drive_audit.translations import translate
 
+REAL_POST = requests.post  # before the world fixture fakes it
 FOLDER = "folderOwn"
 FOLDER_URL = f"https://drive.google.com/drive/folders/{FOLDER}"
 FOLDER_MIME = "application/vnd.google-apps.folder"
@@ -619,3 +624,231 @@ def test_denied_folders_config():
     assert planfix_config(denied=["a", "b"]).denied_folders == {"a", "b"}
     with pytest.raises(ValueError):
         planfix_config(denied="a")
+
+
+FILE = "file123"
+FILE_URL = f"https://docs.google.com/document/d/{FILE}/edit"
+NO_CLIENT = translate("ru", "file_folder_without_client")
+FILE_OF_2 = "Файл лежит в папке другого клиента (контакты 2)"
+SHARED = translate("ru", "share_file_shared", days=90, role="commenter")
+
+
+@pytest.fixture
+def tree(monkeypatch, world):
+    """Item id -> parent id. The file sits in a subfolder of the client folder."""
+    nodes = {FILE: "sub", "sub": FOLDER, FOLDER: "drive", "other": "drive"}
+
+    def metadata(service, item_id):
+        if item_id not in nodes:
+            raise HttpError(SimpleNamespace(status=403, reason="Forbidden"), b"no")
+        parent = nodes[item_id]
+        return {
+            "driveId": "drive",
+            "name": "Secret name",
+            "mimeType": "text/plain" if item_id == FILE else FOLDER_MIME,
+            "parents": [parent] if parent else [],
+        }
+
+    for module in ("access_service", "http.share_file"):
+        monkeypatch.setattr(f"drive_audit.{module}.get_file_metadata", metadata)
+    monkeypatch.setattr(
+        "drive_audit.http.share_file.get_file_permissions", lambda *args: []
+    )
+    monkeypatch.setattr(
+        "drive_audit.http.share_file.create_anyone_permission",
+        lambda *args: world.writes.append("anyone"),
+    )
+    return nodes
+
+
+@pytest.fixture
+def warnings():
+    messages = []
+    sink = logger.add(messages.append, level="WARNING", format="{message}")
+    yield messages
+    logger.remove(sink)
+
+
+def share_one_file(drive_config, config=None, client=None, **payload):
+    handler = Handler()
+    share_file.handle(
+        handler,
+        {"document_url": FILE_URL, **payload},
+        planfix_client=client or PlanfixClient(config or planfix_config()),
+        service=object(),
+        drive_config=drive_config,
+        share_file_config=ShareFileConfig(days=90, role="commenter"),
+    )
+    return handler
+
+
+def assert_refused(world, warnings, handler, answer, key):
+    assert handler.answer == answer
+    assert "anyone" not in world.writes
+    refusals = [line for line in warnings if key in line]
+    assert refusals and FILE_URL in refusals[0]
+    assert "Secret name" not in "".join(warnings)
+
+
+def test_file_in_own_client_folder_is_shared(world, tree, drive_config, warnings):
+    handler = share_one_file(drive_config, contact_id=1)
+
+    assert handler.answer == SHARED
+    assert world.writes == ["anyone"]
+    assert warnings == []
+
+
+@pytest.mark.parametrize("denied", ["sub", FOLDER])
+def test_file_under_a_service_folder_is_refused(
+    world, tree, drive_config, warnings, denied
+):
+    handler = share_one_file(drive_config, planfix_config(denied=[denied]))
+
+    assert_refused(world, warnings, handler, SERVICE_FOLDER, "service_folder")
+    assert world.requests == []
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        {FILE: "drive"},  # the file itself lies in the drive root
+        {FILE: None},
+        {"sub": None},
+        {FOLDER: "sub"},  # a cycle
+    ],
+)
+def test_file_without_a_top_folder_is_refused(
+    world, tree, drive_config, warnings, broken
+):
+    tree.update(broken)
+
+    handler = share_one_file(drive_config, contact_id=1)
+
+    assert_refused(world, warnings, handler, NO_CLIENT, "file_folder_without_client")
+
+
+@pytest.mark.parametrize("folders, answer", [(30, SHARED), (31, NO_CLIENT)])
+def test_depth_limit(world, tree, drive_config, folders, answer):
+    chain = [FILE] + [f"level{i}" for i in range(folders - 1)] + [FOLDER, "drive"]
+    tree.update(zip(chain, chain[1:]))
+
+    assert share_one_file(drive_config, contact_id=1).answer == answer
+
+
+def test_unreadable_ancestor_refuses(world, tree, drive_config, warnings):
+    del tree["sub"]
+
+    handler = share_one_file(drive_config, contact_id=1)
+
+    answer = translate("ru", "internal_server_error")
+    assert_refused(world, warnings, handler, answer, "internal_server_error")
+
+
+@pytest.mark.parametrize("payload", [{}, {"contact_id": 1}])
+def test_folder_nobody_holds_refuses_the_file(
+    world, tree, drive_config, warnings, payload
+):
+    world.pages = [page(contact(2, url("otherFolder")))]
+
+    handler = share_one_file(drive_config, **payload)
+
+    assert_refused(world, warnings, handler, NO_CLIENT, "file_folder_without_client")
+
+
+@pytest.mark.parametrize("permissions", [[], [{"type": "anyone", "role": "reader"}]])
+def test_file_of_another_client_is_refused(
+    monkeypatch, world, tree, drive_config, warnings, permissions
+):
+    # An already open file is refused too, and keeps its permission.
+    monkeypatch.setattr(
+        "drive_audit.http.share_file.get_file_permissions", lambda *args: permissions
+    )
+    world.pages = [page(contact(2, FOLDER_URL))]
+
+    handler = share_one_file(drive_config, contact_id="1")
+
+    assert_refused(world, warnings, handler, FILE_OF_2, "file_of_other_client")
+
+
+def test_listed_duplicate_may_share_the_file(world, tree, drive_config):
+    world.pages = [page(contact(1, FOLDER_URL), contact(2, FOLDER_URL))]
+
+    handler = share_one_file(
+        drive_config, planfix_config(allowed=ALLOWED), contact_id=2
+    )
+
+    assert handler.answer == SHARED
+
+
+@pytest.mark.parametrize("payload", [{}, {"contact_id": ""}, {"contact_id": None}])
+def test_without_contact_any_holder_is_enough(
+    world, tree, drive_config, warnings, payload
+):
+    world.pages = [page(contact(2, FOLDER_URL))]
+
+    handler = share_one_file(drive_config, **payload)
+
+    assert handler.answer == SHARED
+    assert any("without contact_id" in line and FILE_URL in line for line in warnings)
+
+
+def test_non_numeric_contact_is_refused(world, tree, drive_config, warnings):
+    handler = share_one_file(drive_config, contact_id="abc")
+
+    answer = translate("ru", "internal_server_error")
+    assert_refused(world, warnings, handler, answer, "internal_server_error")
+
+
+def test_planfix_failure_refuses_the_file(world, tree, drive_config, warnings):
+    world.pages = [Response({}, status=500)]
+
+    handler = share_one_file(drive_config, contact_id=1)
+
+    answer = translate("ru", "internal_server_error")
+    assert_refused(world, warnings, handler, answer, "internal_server_error")
+
+
+@pytest.mark.parametrize("payload", [{}, {"contact_id": 1}])
+def test_file_of_a_cached_holder_needs_no_new_load(
+    world, tree, drive_config, clock, payload
+):
+    client = PlanfixClient(planfix_config())
+    check(client, drive_config)
+    relink(world, contact(1, FOLDER_URL))
+
+    assert share_one_file(drive_config, client=client, **payload).answer == SHARED
+    assert world.requests == []
+
+
+@pytest.mark.parametrize("contact_id, folder", [(3, FOLDER), (None, "fresh")])
+def test_stale_list_never_refuses_a_file(
+    world, tree, drive_config, clock, contact_id, folder
+):
+    client = PlanfixClient(planfix_config())
+    check(client, drive_config, folder_id="other")  # cached: contact 1 has FOLDER
+    tree.update({"sub": folder, folder: "drive"})
+    relink(world, contact(3, url(folder)))
+
+    handler = share_one_file(drive_config, client=client, contact_id=contact_id)
+
+    assert handler.answer == SHARED
+    assert world.requests
+
+
+def test_planfix_error_log_has_no_token(monkeypatch, world, tree, drive_config):
+    def down(*args, **kwargs):
+        raise requests.ConnectionError("down")
+
+    # Real requests frames, the ones holding the Authorization header.
+    monkeypatch.setattr("drive_audit.planfix_client.requests.post", REAL_POST)
+    monkeypatch.setattr("requests.adapters.HTTPAdapter.send", down)
+    messages = []
+    # diagnose prints variable values, as the server's file sink does
+    sink = logger.add(messages.append, diagnose=True)
+
+    share_one_file(drive_config, contact_id=1)
+
+    logger.remove(sink)
+    log = "".join(messages)
+    assert "ConnectionError: down" in log
+    assert "list-token" not in log

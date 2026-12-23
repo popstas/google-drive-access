@@ -139,6 +139,7 @@ def create_handler(
                 share_file_route.handle(
                     self,
                     payload,
+                    planfix_client=planfix_client,
                     service=service,
                     drive_config=drive_config,
                     share_file_config=share_file_config,

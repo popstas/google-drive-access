@@ -86,7 +86,7 @@ planfix:
     token: skldjfh
   # Planfix REST contact/list: finds which contacts hold a folder (field 823).
   # The token must see every contact. Without this section access to existing
-  # folders is refused.
+  # folders and /share_file are refused.
   contactList:
     url: https://example.planfix.com/rest/contact/list
     token: skldjfh

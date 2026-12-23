@@ -112,7 +112,7 @@ planfix:
   updateContact:
     url: https://api.example.com/update-contact
     token: skldjfh
-  contactList:   # who holds a folder; required to grant access to folders
+  contactList:   # who holds a folder; required to grant access to folders and to share files
     url: https://example.planfix.com/rest/contact/list
     token: skldjfh
   allowedSharedFolders: {}   # <FOLDER_ID>: [contact_id, ...]
@@ -397,10 +397,11 @@ The HTTP server (see `src/drive_audit/server.py`) exposes authenticated endpoint
   - Error responses: `writer_subdir_not_configured`, `unable_extract_folder_id`, `subfolder_not_found`, `subfolder_not_a_folder`, `subfolder_not_child`, `folder_outside_drive`, `folder_not_found`, `not_client_folder`, `service_folder`, `folder_of_other_client`.
 
 - `POST /share_file` — Opens one document to "anyone with the link".
-  - Body fields: `document_url`.
-  - Behavior: resolves the file id from the url, checks the file lives in the configured shared drive, and grants an `anyone` permission with the role and expiry from the `share_file` config section. A file that already has an `anyone` permission is left as is.
+  - Body fields: `document_url`, optional `contact_id`.
+  - Behavior: resolves the file id from the url, checks the file lives in the configured shared drive and inside a client folder (below), and grants an `anyone` permission with the role and expiry from the `share_file` config section. A file that already has an `anyone` permission is left as is.
   - Documents only: a link pointing at a folder is refused with `share_file_is_folder`. An `anyone` permission on a folder exposes everything inside it, now and later, and it cannot be time-boxed — that is the leak found in client folders on 15.08.2026.
-  - Error responses: `unable_extract_file_id`, `share_file_not_found`, `share_file_outside_drive`, `share_file_is_folder`.
+  - Owner check: the route climbs from the file to the folder lying directly in the drive root (at most 30 levels). It refuses a file under any `planfix.deniedFolders` folder (`service_folder`), a file in the drive root or in a top folder no contact links to (`file_folder_without_client`), and, when `contact_id` is sent, a folder recorded for another client (`file_of_other_client`; duplicates from `planfix.allowedSharedFolders` pass). Without `contact_id` (absent, `""` or `null`) only the service folder and "some contact holds it" checks run, and a warning is logged. A Planfix or Drive failure refuses. A refusal changes no permissions: an already open file stays open.
+  - Error responses: `unable_extract_file_id`, `share_file_not_found`, `share_file_outside_drive`, `share_file_is_folder`, `service_folder`, `file_folder_without_client`, `file_of_other_client`.
 
 All `/set_client_folder_access` and `/share_folder` endpoints accept an optional `lang` field (`"en"` or `"ru"`) to override the server's default response language for that request.
 

@@ -226,12 +226,41 @@ def _make_stub_handler(http_config, drive_config, share_file_config=None):
     return handler, service
 
 
+@pytest.fixture
+def client_file(monkeypatch):
+    """A file in a client folder held by contact 1; the guard itself is real."""
+    monkeypatch.setattr(
+        "drive_audit.access_service.get_file_metadata",
+        lambda svc, fid: {"id": fid, "parents": ["drive"]},
+    )
+    return SimpleNamespace(
+        denied_folders=set(),
+        allowed_shared_folders={},
+        find_folder_holders=lambda folder_id, cached_ok: {1},
+    )
+
+
+def test_share_file_route_gets_planfix_client(monkeypatch, drive_config, http_config):
+    planfix_client = object()
+    handler = build_handler(planfix_client, object(), http_config, drive_config)
+    handler.path = "/share_file"
+    handler.authenticate = lambda: True
+    handler.parse_json_body = lambda: {}
+    seen = {}
+    monkeypatch.setattr(share_file_route, "handle", lambda *args, **kw: seen.update(kw))
+
+    handler.do_POST()
+
+    assert seen["planfix_client"] is planfix_client
+
+
 def test_share_file_missing_document_url(drive_config, http_config, share_file_config):
     handler, service = _make_stub_handler(http_config, drive_config)
 
     share_file_route.handle(
         handler,
         {},
+        planfix_client=object(),
         service=service,
         drive_config=drive_config,
         share_file_config=share_file_config,
@@ -267,6 +296,7 @@ def test_share_file_not_found(
     share_file_route.handle(
         handler,
         {"document_url": "https://docs.google.com/document/d/file123/edit"},
+        planfix_client=object(),
         service=service,
         drive_config=drive_config,
         share_file_config=share_file_config,
@@ -294,6 +324,7 @@ def test_share_file_outside_drive(
     share_file_route.handle(
         handler,
         {"document_url": "https://docs.google.com/document/d/file123/edit"},
+        planfix_client=object(),
         service=service,
         drive_config=drive_config,
         share_file_config=share_file_config,
@@ -337,6 +368,7 @@ def test_share_file_rejects_folder(
     share_file_route.handle(
         handler,
         {"document_url": "https://drive.google.com/drive/folders/folder123"},
+        planfix_client=object(),
         service=service,
         drive_config=drive_config,
         share_file_config=share_file_config,
@@ -350,7 +382,11 @@ def test_share_file_rejects_folder(
 
 
 def test_share_file_success_with_days(
-    monkeypatch, drive_config, http_config, share_file_config
+    monkeypatch,
+    drive_config,
+    http_config,
+    share_file_config,
+    client_file,
 ):
     handler, service = _make_stub_handler(http_config, drive_config)
 
@@ -360,7 +396,12 @@ def test_share_file_success_with_days(
     )
     monkeypatch.setattr(
         "drive_audit.http.share_file.get_file_metadata",
-        lambda svc, fid: {"id": "file123", "name": "Test", "driveId": "drive"},
+        lambda svc, fid: {
+            "id": "file123",
+            "name": "Test",
+            "driveId": "drive",
+            "parents": ["folder"],
+        },
     )
     monkeypatch.setattr(
         "drive_audit.http.share_file.get_file_permissions",
@@ -374,6 +415,7 @@ def test_share_file_success_with_days(
     share_file_route.handle(
         handler,
         {"document_url": "https://docs.google.com/document/d/file123/edit"},
+        planfix_client=client_file,
         service=service,
         drive_config=drive_config,
         share_file_config=share_file_config,
@@ -386,7 +428,9 @@ def test_share_file_success_with_days(
     assert "commenter" in payload["answer"]
 
 
-def test_share_file_success_no_expiration(monkeypatch, drive_config, http_config):
+def test_share_file_success_no_expiration(
+    monkeypatch, drive_config, http_config, client_file
+):
     handler, service = _make_stub_handler(http_config, drive_config)
     config_no_expire = ShareFileConfig(days=0, role="reader")
 
@@ -396,7 +440,12 @@ def test_share_file_success_no_expiration(monkeypatch, drive_config, http_config
     )
     monkeypatch.setattr(
         "drive_audit.http.share_file.get_file_metadata",
-        lambda svc, fid: {"id": "file123", "name": "Test", "driveId": "drive"},
+        lambda svc, fid: {
+            "id": "file123",
+            "name": "Test",
+            "driveId": "drive",
+            "parents": ["folder"],
+        },
     )
 
     monkeypatch.setattr(
@@ -418,6 +467,7 @@ def test_share_file_success_no_expiration(monkeypatch, drive_config, http_config
     share_file_route.handle(
         handler,
         {"document_url": "https://docs.google.com/document/d/file123/edit"},
+        planfix_client=client_file,
         service=service,
         drive_config=drive_config,
         share_file_config=config_no_expire,
@@ -430,7 +480,11 @@ def test_share_file_success_no_expiration(monkeypatch, drive_config, http_config
 
 
 def test_share_file_already_shared(
-    monkeypatch, drive_config, http_config, share_file_config
+    monkeypatch,
+    drive_config,
+    http_config,
+    share_file_config,
+    client_file,
 ):
     handler, service = _make_stub_handler(http_config, drive_config)
 
@@ -440,7 +494,12 @@ def test_share_file_already_shared(
     )
     monkeypatch.setattr(
         "drive_audit.http.share_file.get_file_metadata",
-        lambda svc, fid: {"id": "file123", "name": "Test", "driveId": "drive"},
+        lambda svc, fid: {
+            "id": "file123",
+            "name": "Test",
+            "driveId": "drive",
+            "parents": ["folder"],
+        },
     )
     monkeypatch.setattr(
         "drive_audit.http.share_file.get_file_permissions",
@@ -450,6 +509,7 @@ def test_share_file_already_shared(
     share_file_route.handle(
         handler,
         {"document_url": "https://docs.google.com/document/d/file123/edit"},
+        planfix_client=client_file,
         service=service,
         drive_config=drive_config,
         share_file_config=share_file_config,
