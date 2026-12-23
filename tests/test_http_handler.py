@@ -1,8 +1,12 @@
+import csv
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
+from loguru import logger
 
-from drive_audit.access_service import extract_file_id
+from drive_audit.access_service import FOLDER_MIME_TYPE, extract_file_id
+from drive_audit.commands.remove_access import remove_access
 from drive_audit.http import create_client_folder as create_client_folder_route
 from drive_audit.http import create_handler
 from drive_audit.http import set_client_folder_access as set_client_folder_access_route
@@ -10,6 +14,7 @@ from drive_audit.http import share_file as share_file_route
 from drive_audit.http import share_folder as share_folder_route
 from drive_audit.http_utils import LocalizedError
 from drive_audit.model import DriveConfig, HttpConfig, ShareFileConfig
+from drive_audit.translations import translate
 
 
 class StubHandlerMixin:
@@ -1548,3 +1553,286 @@ def test_share_folder_no_public_access_by_default(
     status, payload = handler.responses[0]
     assert status == 200
     assert len(anyone_calls) == 0
+
+
+# --- create_order_folder route tests ---
+
+ORDER_FOLDER = "CLIENT/Переводы/555"
+
+
+@pytest.fixture
+def order_drive(monkeypatch, drive_config, http_config, tmp_path):
+    """In-memory folders and permissions behind the real ownership guard."""
+    state = SimpleNamespace(
+        folders=[],
+        permissions={},
+        granted=[],
+        holders={1},
+        config=replace(drive_config, output_dir=str(tmp_path)),
+        csv=tmp_path / "order_folders.csv",
+    )
+    state.planfix = SimpleNamespace(
+        token="SECRET-TOKEN",
+        denied_folders={"SERVICE"},
+        allowed_shared_folders={},
+        find_folder_holders=lambda folder_id, cached_ok, contact_id: state.holders,
+    )
+
+    def add_permission(service, folder_id, email, role):
+        state.granted.append((folder_id, email, role))
+        permission = {"type": "user", "role": role, "emailAddress": email}
+        state.permissions.setdefault(folder_id, []).append(permission)
+        return {"id": f"id-{email}", "role": role}
+
+    def create(service, parent_id, name, drive_id):
+        state.folders.append(f"{parent_id}/{name}")
+        return {"id": state.folders[-1]}
+
+    def find(service, parent_id, name, drive_id):
+        folder_id = f"{parent_id}/{name}"
+        return {"id": folder_id} if folder_id in state.folders else None
+
+    monkeypatch.setattr(
+        "drive_audit.access_service.get_file_metadata",
+        lambda svc, fid: {
+            "id": fid,
+            "driveId": "drive",
+            "parents": ["drive"],
+            "mimeType": FOLDER_MIME_TYPE,
+        },
+    )
+    route = "drive_audit.http.create_order_folder"
+    monkeypatch.setattr(f"{route}.find_child_folder", find)
+    monkeypatch.setattr(f"{route}.create_folder", create)
+    monkeypatch.setattr(f"{route}.add_user_permission", add_permission)
+    monkeypatch.setattr(
+        f"{route}.get_file_permissions",
+        lambda svc, fid: state.permissions.get(fid, []),
+    )
+
+    def post(payload=None, token="secret", **overrides):
+        body = {
+            "contact_id": 1,
+            "folder_url": "https://drive.google.com/drive/folders/CLIENT",
+            "task_id": "555",
+            "email": "a@example.com",
+            **overrides,
+        }
+        handler_cls = create_handler(
+            state.planfix, object(), http_config, state.config, "writer"
+        )
+        handler = handler_cls.__new__(handler_cls)
+        StubHandlerMixin.__init__(handler)
+        handler.send_json = StubHandlerMixin.send_json.__get__(handler)
+        handler.path = "/create_order_folder"
+        handler.headers = {"Authorization": f"Bearer {token}"} if token else {}
+        handler.parse_json_body = lambda: body if payload is None else payload
+        handler.do_POST()
+        return handler.responses[-1][1]
+
+    state.post = post
+    return state
+
+
+def _csv_rows(path):
+    with path.open(encoding="utf-8", newline="") as handle:
+        return list(csv.DictReader(handle))
+
+
+def test_create_order_folder_creates_and_grants(order_drive):
+    response = order_drive.post()
+
+    assert order_drive.folders == ["CLIENT/Переводы", ORDER_FOLDER]
+    # Only the order folder is shared, never "Переводы" or the client folder.
+    assert order_drive.granted == [(ORDER_FOLDER, "a@example.com", "writer")]
+    assert response["folder_id"] == ORDER_FOLDER
+    assert response["folder_url"].endswith(f"/folders/{ORDER_FOLDER}")
+    assert response["granted_accounts"] == ["a@example.com"]
+    assert response["existing_accounts"] == []
+    assert response["folder_url"] in response["answer"]
+    assert "a@example.com" in response["answer"]
+
+    (row,) = _csv_rows(order_drive.csv)
+    assert row.pop("shared_at")
+    assert row == {
+        "contact_id": "1",
+        "file_id": ORDER_FOLDER,
+        "permission_id": "id-a@example.com",
+        "permission_email": "a@example.com",
+        "permission_type": "user",
+        "role": "writer",
+        "inherited": "False",
+        "inherited_from_id": "",
+    }
+    assert not (order_drive.csv.parent / "shared_folders.csv").exists()
+
+
+def test_create_order_folder_repeat_changes_nothing(order_drive):
+    order_drive.post()
+    response = order_drive.post(email="A@Example.com")
+
+    assert order_drive.folders == ["CLIENT/Переводы", ORDER_FOLDER]
+    assert len(order_drive.granted) == 1
+    assert len(_csv_rows(order_drive.csv)) == 1
+    assert response["granted_accounts"] == []
+    assert response["existing_accounts"] == ["A@Example.com"]
+
+
+@pytest.mark.parametrize(
+    "role, granted",
+    [
+        ("reader", True),
+        ("commenter", True),
+        ("writer", False),
+        ("fileOrganizer", False),
+        ("organizer", False),
+    ],
+)
+def test_create_order_folder_existing_role(order_drive, role, granted):
+    order_drive.permissions[ORDER_FOLDER] = [
+        {"type": "user", "role": role, "emailAddress": "a@example.com"}
+    ]
+
+    response = order_drive.post()
+
+    expected = ["a@example.com"] if granted else []
+    assert response["granted_accounts"] == expected
+    assert [email for _, email, _ in order_drive.granted] == expected
+
+
+@pytest.mark.parametrize("email", ["", None, []])
+def test_create_order_folder_without_account(order_drive, email):
+    response = order_drive.post(email=email, lang="ru")
+
+    assert order_drive.folders == ["CLIENT/Переводы", ORDER_FOLDER]
+    assert order_drive.granted == []
+    assert not order_drive.csv.exists()
+    assert response["answer"] == translate(
+        "ru", "order_folder_no_account", folder_url=response["folder_url"]
+    )
+
+
+@pytest.mark.parametrize(
+    "email",
+    ["a@example.com, b@example.com", ["a@example.com", "b@example.com"]],
+)
+def test_create_order_folder_two_accounts(order_drive, email):
+    response = order_drive.post(email=email)
+
+    assert response["granted_accounts"] == ["a@example.com", "b@example.com"]
+    assert [row["permission_email"] for row in _csv_rows(order_drive.csv)] == [
+        "a@example.com",
+        "b@example.com",
+    ]
+
+
+def test_create_order_folder_same_address_twice(order_drive):
+    response = order_drive.post(email="a@example.com, A@example.com")
+
+    assert len(order_drive.granted) == 1
+    assert response["existing_accounts"] == []
+
+
+def test_create_order_folder_duplicate_contact_note(order_drive):
+    order_drive.holders = {1, 2}
+    order_drive.planfix.allowed_shared_folders = {"CLIENT": {1, 2}}
+
+    for email in ("a@example.com", ""):
+        answer = order_drive.post(email=email)["answer"]
+        assert answer.endswith(translate("en", "duplicate_contact", contacts="1, 2"))
+
+
+@pytest.mark.parametrize(
+    "overrides, holders, key, context",
+    [
+        ({}, {2}, "folder_of_other_client", {"contacts": "2"}),
+        (
+            {"folder_url": "https://drive.google.com/drive/folders/SERVICE"},
+            {1},
+            "service_folder",
+            {},
+        ),
+        ({"task_id": "0"}, {1}, "bad_task_id", {}),
+        ({"task_id": -5}, {1}, "bad_task_id", {}),
+        ({"task_id": "abc"}, {1}, "bad_task_id", {}),
+        ({"task_id": 1.5}, {1}, "bad_task_id", {}),
+        ({"task_id": ""}, {1}, "bad_task_id", {}),
+        ({"folder_url": "nonsense"}, {1}, "unable_extract_folder_id", {}),
+    ],
+)
+def test_create_order_folder_refusals(order_drive, overrides, holders, key, context):
+    order_drive.holders = holders
+
+    response = order_drive.post(**overrides)
+
+    assert response == {"answer": translate("en", key, **context)}
+    assert order_drive.folders == []
+    assert order_drive.granted == []
+    assert not order_drive.csv.exists()
+
+
+def test_create_order_folder_missing_fields(order_drive):
+    response = order_drive.post(payload={})
+
+    assert response["answer"] == translate(
+        "en", "missing_fields", fields="contact_id, folder_url, task_id"
+    )
+    assert order_drive.folders == []
+
+
+def test_create_order_folder_requires_token(order_drive):
+    order_drive.post(token=None)
+
+    assert order_drive.folders == []
+    assert order_drive.granted == []
+
+
+def test_create_order_folder_csv_unavailable(order_drive):
+    order_drive.csv.mkdir()
+
+    response = order_drive.post()
+
+    assert response["answer"] == translate("en", "internal_server_error")
+    assert order_drive.granted == []
+
+
+def test_create_order_folder_ignores_public_subdir(order_drive):
+    order_drive.config = replace(order_drive.config, public_subdir="Public")
+
+    order_drive.post()
+
+    assert order_drive.folders == ["CLIENT/Переводы", ORDER_FOLDER]
+
+
+def test_create_order_folder_unknown_error_hides_token(order_drive, monkeypatch):
+    def boom(*args):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(
+        "drive_audit.http.create_order_folder.add_user_permission", boom
+    )
+    messages = []
+    sink = logger.add(messages.append, diagnose=True, backtrace=True)
+    try:
+        response = order_drive.post()
+    finally:
+        logger.remove(sink)
+
+    assert response["answer"] == translate("en", "internal_server_error")
+    log = "".join(messages)
+    assert "RuntimeError: boom" in log
+    assert "SECRET-TOKEN" not in log
+
+
+def test_create_order_folder_csv_closes_with_remove_access(order_drive, monkeypatch):
+    order_drive.post()
+    deleted = []
+    monkeypatch.setitem(
+        remove_access.__globals__,
+        "delete_permission",
+        lambda svc, fid, pid: deleted.append((fid, pid)) or "deleted",
+    )
+
+    remove_access(object(), order_drive.config, csv_file=order_drive.csv)
+
+    assert deleted == [(ORDER_FOLDER, "id-a@example.com")]
