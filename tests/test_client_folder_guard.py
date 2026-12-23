@@ -6,7 +6,11 @@ import pytest
 import requests
 
 from drive_audit.config_loader import build_planfix_config
-from drive_audit.http import set_client_folder_access, share_folder
+from drive_audit.http import (
+    create_client_folder,
+    set_client_folder_access,
+    share_folder,
+)
 from drive_audit.model import DriveConfig
 from drive_audit.planfix_client import PlanfixClient
 from drive_audit.translations import translate
@@ -14,6 +18,7 @@ from drive_audit.translations import translate
 FOLDER = "folderOwn"
 FOLDER_URL = f"https://drive.google.com/drive/folders/{FOLDER}"
 FOLDER_MIME = "application/vnd.google-apps.folder"
+HELD_BY_2 = "Папка записана у другого клиента (контакты 2)"
 
 
 class Handler:
@@ -132,10 +137,11 @@ def world(monkeypatch):
         return fake
 
     report = {"granted_accounts": ["a@example.com"], "existing_accounts": []}
-    for route in ("set_client_folder_access", "share_folder"):
+    for route in ("set_client_folder_access", "share_folder", "create_client_folder"):
         monkeypatch.setattr(
             f"drive_audit.http.{route}.grant_access", write("grant_access", report)
         )
+    for route in ("set_client_folder_access", "share_folder"):
         monkeypatch.setattr(
             f"drive_audit.http.{route}.create_anyone_permission", write("anyone")
         )
@@ -201,7 +207,7 @@ def test_foreign_folder_is_refused(world, drive_config):
 
     handler = set_access(drive_config)
 
-    assert handler.answer == "Папка записана у другого клиента (контакты 2)"
+    assert handler.answer == HELD_BY_2
     assert world.writes == []
 
 
@@ -212,13 +218,19 @@ def test_foreign_folder_is_refused(world, drive_config):
         f"https://drive.google.com/drive/u/1/folders/{FOLDER}",
         f"https://drive.google.com/open?id={FOLDER}",
         f"{url('otherFolder')}\n{FOLDER_URL}",
+        f"{url('otherFolder')},{FOLDER_URL}",
+        f"{url('otherFolder')};{FOLDER_URL}",
+        f"{url('otherFolder')}<br>{FOLDER_URL}",
+        f'<a href="https://drive.google.com/open?usp=x&amp;id={FOLDER}">link</a>',
+        f"see https://[ {FOLDER_URL}",
     ],
 )
 def test_holder_link_forms_are_recognised(world, drive_config, value):
     world.pages = [page(contact(2, value))]
 
-    set_access(drive_config)
+    handler = set_access(drive_config)
 
+    assert handler.answer == HELD_BY_2
     assert world.writes == []
 
 
@@ -229,9 +241,10 @@ def test_holder_on_a_later_page_is_found(world, drive_config):
         page(contact(2, FOLDER_URL)),
     ]
 
-    set_access(drive_config)
+    handler = set_access(drive_config)
 
     assert [body["offset"] for _, _, body in world.requests] == [0, 1, 2]
+    assert handler.answer == HELD_BY_2
     assert world.writes == []
 
 
@@ -295,9 +308,9 @@ def test_folder_outside_drive_keeps_its_message(world, drive_config):
 def test_without_drive_id_holders_are_still_checked(world, drive_config):
     world.pages = [page(contact(2, FOLDER_URL))]
 
-    set_access(dataclasses.replace(drive_config, drive_id=""))
+    handler = set_access(dataclasses.replace(drive_config, drive_id=""))
 
-    assert world.requests
+    assert handler.answer == HELD_BY_2
     assert world.writes == []
 
 
@@ -357,5 +370,65 @@ def test_share_folder_refuses_foreign_folder(world, drive_config):
 
     handler = share(drive_config)
 
-    assert handler.answer == "Папка записана у другого клиента (контакты 2)"
+    assert handler.answer == HELD_BY_2
     assert world.writes == []
+
+
+def test_unparseable_value_of_another_contact_blocks_nobody(world, drive_config):
+    world.pages = [page(contact(2, "see https://["), contact(1, FOLDER_URL))]
+
+    set_access(drive_config)
+
+    assert world.writes == ["grant_access"]
+
+
+def create(monkeypatch, world, drive_config, existing):
+    monkeypatch.setattr(
+        "drive_audit.http.create_client_folder.get_task_and_assignees",
+        lambda client, contact_id: (7, []),
+    )
+    monkeypatch.setattr(
+        "drive_audit.access_service.find_child_folder", lambda *args: existing
+    )
+
+    def fake_create_folder(*args):
+        world.writes.append("create_folder")
+        return {"id": "new"}
+
+    monkeypatch.setattr("drive_audit.access_service.create_folder", fake_create_folder)
+    handler = Handler()
+    create_client_folder.handle(
+        handler,
+        {"contact_id": 1, "folder_name": "Client Name"},
+        planfix_client=PlanfixClient(planfix_config()),
+        service=object(),
+        drive_config=drive_config,
+        role="writer",
+    )
+    return handler
+
+
+def test_create_refuses_existing_folder_of_another_client(
+    monkeypatch, world, drive_config
+):
+    world.pages = [page(contact(2, FOLDER_URL))]
+
+    handler = create(monkeypatch, world, drive_config, {"id": FOLDER})
+
+    assert handler.answer == HELD_BY_2
+    assert world.writes == []
+
+
+def test_create_reuses_own_existing_folder(monkeypatch, world, drive_config):
+    handler = create(monkeypatch, world, drive_config, {"id": FOLDER})
+
+    assert world.writes == ["grant_access"]
+    assert handler.responses[0][1]["folder_id"] == FOLDER
+
+
+def test_create_new_folder_needs_no_holder_lookup(monkeypatch, world, drive_config):
+    handler = create(monkeypatch, world, drive_config, None)
+
+    assert world.writes == ["create_folder", "grant_access"]
+    assert world.requests == []
+    assert handler.responses[0][1]["folder_id"] == "new"

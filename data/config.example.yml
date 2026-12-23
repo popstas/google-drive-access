@@ -85,8 +85,8 @@ planfix:
     url: https://api.example.com/update-contact
     token: skldjfh
   # Planfix REST contact/list: finds which contacts hold a folder (field 823).
-  # The token must see every contact. Without this section
-  # /set_client_folder_access and /share_folder refuse all requests.
+  # The token must see every contact. Without this section access to existing
+  # folders is refused.
   contactList:
     url: https://example.planfix.com/rest/contact/list
     token: skldjfh

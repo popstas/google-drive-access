@@ -17,7 +17,7 @@ from .google_client import (
     get_file_metadata,
     get_file_permissions,
 )
-from .http_utils import LocalizedError, extract_folder_id
+from .http_utils import LocalizedError
 from .model import DriveConfig
 from .planfix_client import PlanfixClient
 
@@ -38,6 +38,19 @@ def extract_file_id(document_url: str) -> str:
         return match.group(1)
 
     raise LocalizedError("unable_extract_file_id")
+
+
+def extract_folder_id(folder_url: str) -> str:
+    parsed = urlparse(folder_url)
+    query_params = parse_qs(parsed.query)
+    if "id" in query_params and query_params["id"]:
+        return query_params["id"][0]
+
+    match = re.search(r"/folders/([A-Za-z0-9_-]+)", parsed.path)
+    if match:
+        return match.group(1)
+
+    raise LocalizedError("unable_extract_folder_id")
 
 
 def parse_assignee_ids(assignee_id: Any) -> List[str]:

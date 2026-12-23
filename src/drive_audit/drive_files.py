@@ -121,10 +121,11 @@ class DriveFiles:
         normalized_name = normalize_unicode(name)
 
         # First, try exact match with normalized name
+        quoted_name = normalized_name.replace("\\", "\\\\").replace("'", "\\'")
         query = (
             f"'{parent_id}' in parents and "
             "mimeType = 'application/vnd.google-apps.folder' and "
-            f"name = '{normalized_name}' and trashed = false"
+            f"name = '{quoted_name}' and trashed = false"
         )
         try:
             request_kwargs = {

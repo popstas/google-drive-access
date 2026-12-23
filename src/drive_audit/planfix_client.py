@@ -1,10 +1,10 @@
+import re
 from time import time
 from typing import Any, Dict, List, Set, Tuple
 
 import requests
 from loguru import logger
 
-from .http_utils import LocalizedError, extract_folder_id
 from .model import PlanfixConfig
 
 # Contact custom field that holds the link to the client's Drive folder.
@@ -12,6 +12,8 @@ _FOLDER_FIELD_ID = 823
 _CONTACT_PAGE_SIZE = 100
 # Guards against an endpoint that ignores the offset: 100k contacts.
 _MAX_CONTACT_PAGES = 1000
+# The field is free text (several links, HTML), so ids are searched in all of it.
+_FOLDER_LINK_ID = re.compile(r"(?:/folders/|[?&;]id=)([A-Za-z0-9_-]+)")
 
 
 class PlanfixClient:
@@ -160,14 +162,9 @@ class PlanfixClient:
                     if custom_field.get("field", {}).get("id") != _FOLDER_FIELD_ID:
                         continue
                     field_seen = True
-                    # One field may carry several links, e.g. on separate lines.
-                    for part in str(custom_field.get("value") or "").split():
-                        try:
-                            linked_id = extract_folder_id(part)
-                        except LocalizedError:
-                            continue
-                        if linked_id == folder_id:
-                            holders.add(int(contact["id"]))
+                    value = str(custom_field.get("value") or "")
+                    if folder_id in _FOLDER_LINK_ID.findall(value):
+                        holders.add(int(contact["id"]))
             # A short page is not necessarily the last one; stepping by the
             # received count can only overlap, never skip.
             offset += len(contacts)

@@ -6,6 +6,7 @@ from loguru import logger
 
 from ..access_service import (
     create_client_folder,
+    ensure_client_folder,
     get_task_and_assignees,
     grant_access,
 )
@@ -38,6 +39,10 @@ def handle(handler, payload, *, planfix_client, service, drive_config, role):
             planfix_client, contact_id
         )
         folder, created = create_client_folder(service, drive_config, folder_name)
+        if not created:
+            ensure_client_folder(
+                planfix_client, service, drive_config, folder["id"], contact_id
+            )
         access_report = grant_access(
             planfix_client,
             service,

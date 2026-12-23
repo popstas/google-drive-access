@@ -1,10 +1,8 @@
 """Shared HTTP handler utilities."""
 
 import json
-import re
 from http.server import BaseHTTPRequestHandler
 from typing import Any, Dict
-from urllib.parse import parse_qs, urlparse
 
 from loguru import logger
 
@@ -17,19 +15,6 @@ class LocalizedError(Exception):
         super().__init__(key)
         self.key = key
         self.context = context
-
-
-def extract_folder_id(folder_url: str) -> str:
-    parsed = urlparse(folder_url)
-    query_params = parse_qs(parsed.query)
-    if "id" in query_params and query_params["id"]:
-        return query_params["id"][0]
-
-    match = re.search(r"/folders/([A-Za-z0-9_-]+)", parsed.path)
-    if match:
-        return match.group(1)
-
-    raise LocalizedError("unable_extract_folder_id")
 
 
 class JsonRequestHandler(BaseHTTPRequestHandler):
