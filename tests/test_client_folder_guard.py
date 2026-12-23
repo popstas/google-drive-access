@@ -19,6 +19,8 @@ FOLDER = "folderOwn"
 FOLDER_URL = f"https://drive.google.com/drive/folders/{FOLDER}"
 FOLDER_MIME = "application/vnd.google-apps.folder"
 HELD_BY_2 = "Папка записана у другого клиента (контакты 2)"
+DUPLICATE_NOTE = "Внимание: у контакта есть дубль, контакты 1, 2"
+ALLOWED = {FOLDER: [1, 2]}
 
 
 class Handler:
@@ -178,6 +180,7 @@ def test_own_folder_is_granted(world, drive_config):
 
     assert world.writes == ["grant_access"]
     assert handler.responses[0][1]["granted_accounts"] == ["a@example.com"]
+    assert "дубль" not in handler.answer
 
 
 def test_folder_nobody_holds_is_granted(world, drive_config):
@@ -251,9 +254,10 @@ def test_holder_on_a_later_page_is_found(world, drive_config):
 def test_listed_duplicate_is_granted(world, drive_config):
     world.pages = [page(contact(1, FOLDER_URL), contact(2, FOLDER_URL))]
 
-    set_access(drive_config, planfix_config(allowed={FOLDER: [1, 2]}))
+    handler = set_access(drive_config, planfix_config(allowed=ALLOWED))
 
     assert world.writes == ["grant_access"]
+    assert handler.answer.endswith(DUPLICATE_NOTE)
 
 
 @pytest.mark.parametrize(
@@ -341,7 +345,7 @@ def test_missing_contact_list_config_refuses(world, drive_config):
     assert world.writes == []
 
 
-def share(drive_config):
+def share(drive_config, config=None):
     handler = Handler()
     share_folder.handle(
         handler,
@@ -351,7 +355,7 @@ def share(drive_config):
             "email": "a@example.com",
             "public_access": True,
         },
-        planfix_client=PlanfixClient(planfix_config()),
+        planfix_client=PlanfixClient(config or planfix_config()),
         service=object(),
         drive_config=drive_config,
         role="writer",
@@ -382,7 +386,7 @@ def test_unparseable_value_of_another_contact_blocks_nobody(world, drive_config)
     assert world.writes == ["grant_access"]
 
 
-def create(monkeypatch, world, drive_config, existing):
+def create(monkeypatch, world, drive_config, existing, config=None):
     monkeypatch.setattr(
         "drive_audit.http.create_client_folder.get_task_and_assignees",
         lambda client, contact_id: (7, []),
@@ -400,7 +404,7 @@ def create(monkeypatch, world, drive_config, existing):
     create_client_folder.handle(
         handler,
         {"contact_id": 1, "folder_name": "Client Name"},
-        planfix_client=PlanfixClient(planfix_config()),
+        planfix_client=PlanfixClient(config or planfix_config()),
         service=object(),
         drive_config=drive_config,
         role="writer",
@@ -432,3 +436,25 @@ def test_create_new_folder_needs_no_holder_lookup(monkeypatch, world, drive_conf
     assert world.writes == ["create_folder", "grant_access"]
     assert world.requests == []
     assert handler.responses[0][1]["folder_id"] == "new"
+
+
+def test_share_folder_names_the_duplicate_contact(world, drive_config):
+    world.pages = [page(contact(1, FOLDER_URL), contact(2, FOLDER_URL))]
+
+    handler = share(drive_config, planfix_config(allowed=ALLOWED))
+
+    assert handler.answer.endswith(DUPLICATE_NOTE)
+
+
+def test_create_names_the_duplicate_contact(monkeypatch, world, drive_config):
+    world.pages = [page(contact(1, FOLDER_URL), contact(2, FOLDER_URL))]
+
+    handler = create(
+        monkeypatch,
+        world,
+        drive_config,
+        {"id": FOLDER},
+        planfix_config(allowed=ALLOWED),
+    )
+
+    assert handler.answer.endswith(DUPLICATE_NOTE)

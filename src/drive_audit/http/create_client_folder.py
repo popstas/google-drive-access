@@ -6,6 +6,7 @@ from loguru import logger
 
 from ..access_service import (
     create_client_folder,
+    duplicate_note,
     ensure_client_folder,
     get_task_and_assignees,
     grant_access,
@@ -39,8 +40,9 @@ def handle(handler, payload, *, planfix_client, service, drive_config, role):
             planfix_client, contact_id
         )
         folder, created = create_client_folder(service, drive_config, folder_name)
+        duplicates = []
         if not created:
-            ensure_client_folder(
+            duplicates = ensure_client_folder(
                 planfix_client, service, drive_config, folder["id"], contact_id
             )
         access_report = grant_access(
@@ -88,6 +90,7 @@ def handle(handler, payload, *, planfix_client, service, drive_config, role):
             )
             + name_warning
         )
+    answer_text += duplicate_note(handler, duplicates)
     handler.send_json(
         200,
         {

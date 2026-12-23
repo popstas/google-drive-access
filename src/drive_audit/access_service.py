@@ -204,11 +204,14 @@ def ensure_client_folder(
     drive_config: DriveConfig,
     folder_id: str,
     contact_id: int,
-) -> None:
+) -> List[int]:
     """Refuse a folder that is not this contact's own client folder.
 
     The folder link comes from a CRM field a manager can type anything into,
     so call this before writing to Drive or granting anything.
+
+    Returns the ids of this contact and its known duplicates when they share
+    the folder, otherwise an empty list.
     """
     metadata = ensure_folder_on_drive(drive_service, drive_config, folder_id)
 
@@ -228,6 +231,15 @@ def ensure_client_folder(
             "folder_of_other_client",
             contacts=", ".join(str(holder) for holder in sorted(others)),
         )
+    return sorted(others | {contact_id}) if others else []
+
+
+def duplicate_note(handler, duplicates: List[int]) -> str:
+    """Line for the answer when the folder is shared with a duplicate contact."""
+    if not duplicates:
+        return ""
+    contacts = ", ".join(str(contact_id) for contact_id in duplicates)
+    return " \n" + handler.translate("duplicate_contact", contacts=contacts)
 
 
 def grant_access(
