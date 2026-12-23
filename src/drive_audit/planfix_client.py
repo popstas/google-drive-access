@@ -117,6 +117,10 @@ class PlanfixClient:
     def allowed_shared_folders(self) -> Dict[str, Set[int]]:
         return self._config.allowed_shared_folders
 
+    @property
+    def denied_folders(self) -> Set[str]:
+        return self._config.denied_folders
+
     def find_folder_holders(
         self, folder_id: str, cached_ok: Callable[[Set[int]], bool]
     ) -> Set[int]:

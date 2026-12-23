@@ -71,7 +71,7 @@ def page(*contacts):
     return Response({"result": "success", "contacts": list(contacts)})
 
 
-def planfix_config(allowed=None, contact_list=True):
+def planfix_config(allowed=None, contact_list=True, denied=None):
     endpoint = {"url": "https://planfix.example.com/x", "token": "t"}
     section = {
         name: endpoint
@@ -85,6 +85,8 @@ def planfix_config(allowed=None, contact_list=True):
         }
     if allowed:
         section["allowedSharedFolders"] = allowed
+    if denied is not None:
+        section["deniedFolders"] = denied
     return build_planfix_config({"planfix": section})
 
 
@@ -580,3 +582,40 @@ def test_create_drops_the_cached_list(monkeypatch, world, drive_config, clock):
     relink(world, contact(1, FOLDER_URL))
     check(client, drive_config)
     assert world.requests
+
+
+SERVICE_FOLDER = "Это служебная папка, а не папка клиента"
+
+
+@pytest.mark.parametrize("route", ["set_access", "share", "create"])
+def test_denied_folder_is_refused_on_every_route(
+    monkeypatch, world, drive_config, route
+):
+    # Refused even though the requesting contact holds it (world's default).
+    config = planfix_config(denied=[FOLDER])
+
+    if route == "create":
+        handler = create(monkeypatch, world, drive_config, {"id": FOLDER}, config)
+    else:
+        handler = {"set_access": set_access, "share": share}[route](
+            drive_config, config
+        )
+
+    assert handler.answer == SERVICE_FOLDER
+    assert world.requests == []
+    assert world.writes == []
+
+
+def test_folder_outside_the_denied_list_is_granted(world, drive_config):
+    set_access(drive_config, planfix_config(denied=["serviceFolder"]))
+
+    assert world.writes == ["grant_access"]
+    assert world.requests != []
+
+
+def test_denied_folders_config():
+    assert planfix_config().denied_folders == set()
+    assert planfix_config(denied=[]).denied_folders == set()
+    assert planfix_config(denied=["a", "b"]).denied_folders == {"a", "b"}
+    with pytest.raises(ValueError):
+        planfix_config(denied="a")

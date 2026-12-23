@@ -45,6 +45,8 @@ class PlanfixConfig:
     contact_list: Optional[PlanfixEndpointConfig] = None
     # Known duplicates: folder id -> contacts that may all hold it.
     allowed_shared_folders: Dict[str, Set[int]] = field(default_factory=dict)
+    # Service folders: never granted to anyone, whatever Planfix says.
+    denied_folders: Set[str] = field(default_factory=set)
 
 
 @dataclass

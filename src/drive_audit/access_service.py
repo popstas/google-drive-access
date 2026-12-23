@@ -213,6 +213,9 @@ def ensure_client_folder(
     Returns the ids of this contact and its known duplicates when they share
     the folder, otherwise an empty list.
     """
+    if folder_id in planfix_client.denied_folders:
+        raise LocalizedError("service_folder")
+
     metadata = ensure_folder_on_drive(drive_service, drive_config, folder_id)
 
     # Client folders sit directly in the drive root. The root itself has no
