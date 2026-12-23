@@ -1,0 +1,460 @@
+"""Access is granted only to the contact's own client folder."""
+
+import dataclasses
+
+import pytest
+import requests
+
+from drive_audit.config_loader import build_planfix_config
+from drive_audit.http import (
+    create_client_folder,
+    set_client_folder_access,
+    share_folder,
+)
+from drive_audit.model import DriveConfig
+from drive_audit.planfix_client import PlanfixClient
+from drive_audit.translations import translate
+
+FOLDER = "folderOwn"
+FOLDER_URL = f"https://drive.google.com/drive/folders/{FOLDER}"
+FOLDER_MIME = "application/vnd.google-apps.folder"
+HELD_BY_2 = "Папка записана у другого клиента (контакты 2)"
+DUPLICATE_NOTE = "Внимание: у контакта есть дубль, контакты 1, 2"
+ALLOWED = {FOLDER: [1, 2]}
+
+
+class Handler:
+    def __init__(self):
+        self.responses = []
+
+    def send_json(self, status_code, payload):
+        self.responses.append((status_code, payload))
+
+    def translate(self, key, **context):
+        return translate("ru", key, **context)
+
+    def _format_accounts(self, accounts):
+        return ", ".join(accounts)
+
+    @property
+    def answer(self):
+        return self.responses[0][1]["answer"]
+
+
+class Response:
+    def __init__(self, data, status=200):
+        self._data = data
+        self.status = status
+
+    def raise_for_status(self):
+        if self.status >= 400:
+            raise requests.HTTPError(f"{self.status}")
+
+    def json(self):
+        return self._data
+
+
+def contact(contact_id, value):
+    return {
+        "id": contact_id,
+        "customFieldData": [{"field": {"id": 823}, "value": value}],
+    }
+
+
+def url(folder_id):
+    return f"https://drive.google.com/drive/folders/{folder_id}"
+
+
+def page(*contacts):
+    return Response({"result": "success", "contacts": list(contacts)})
+
+
+def planfix_config(allowed=None, contact_list=True):
+    endpoint = {"url": "https://planfix.example.com/x", "token": "t"}
+    section = {
+        name: endpoint
+        for name in ("getChildTasks", "getManager", "getClientTask", "updateContact")
+    }
+    section["role"] = "writer"
+    if contact_list:
+        section["contactList"] = {
+            "url": "https://planfix.example.com/rest/contact/list",
+            "token": "list-token",
+        }
+    if allowed:
+        section["allowedSharedFolders"] = allowed
+    return build_planfix_config({"planfix": section})
+
+
+@pytest.fixture
+def drive_config():
+    return DriveConfig(
+        credentials_file="creds.json",
+        delegated_user=None,
+        drive_id="drive",
+        root_folder_id="drive",
+        root_folder_name="Root",
+        include_trashed=False,
+        include_shortcuts=True,
+        max_depth=None,
+        limit=None,
+        public_subdir="public",
+        writer_subdir="docs",
+        output_dir="./data",
+        yaml_file="drive_audit.yml",
+        files_csv="files.csv",
+        permissions_csv="permissions.csv",
+    )
+
+
+@pytest.fixture
+def world(monkeypatch):
+    """Fake Drive and Planfix; records every write the routes attempt."""
+
+    class World:
+        metadata = {"driveId": "drive", "parents": ["drive"], "mimeType": FOLDER_MIME}
+        pages = [page(contact(1, FOLDER_URL))]
+        requests = []
+        writes = []
+
+    state = World()
+    state.requests, state.writes = [], []
+
+    def fake_post(post_url, headers, json, timeout):
+        state.requests.append((post_url, headers, json))
+        index = len(state.requests) - 1
+        return state.pages[index] if index < len(state.pages) else page()
+
+    monkeypatch.setattr("drive_audit.planfix_client.requests.post", fake_post)
+    monkeypatch.setattr(
+        "drive_audit.access_service.get_file_metadata",
+        lambda service, file_id: state.metadata,
+    )
+
+    def write(name, result=None):
+        def fake(*args, **kwargs):
+            state.writes.append(name)
+            return result
+
+        return fake
+
+    report = {"granted_accounts": ["a@example.com"], "existing_accounts": []}
+    for route in ("set_client_folder_access", "share_folder", "create_client_folder"):
+        monkeypatch.setattr(
+            f"drive_audit.http.{route}.grant_access", write("grant_access", report)
+        )
+    for route in ("set_client_folder_access", "share_folder"):
+        monkeypatch.setattr(
+            f"drive_audit.http.{route}.create_anyone_permission", write("anyone")
+        )
+    monkeypatch.setattr(
+        "drive_audit.http.share_folder.find_child_folder",
+        lambda *args: {"id": "sub"},
+    )
+    monkeypatch.setattr(
+        "drive_audit.http.share_folder.get_item_info",
+        lambda *args: {"mimeType": FOLDER_MIME, "parents": [FOLDER]},
+    )
+    return state
+
+
+def set_access(drive_config, config=None, contact_id=1, folder_url=FOLDER_URL):
+    handler = Handler()
+    set_client_folder_access.handle(
+        handler,
+        {
+            "contact_id": contact_id,
+            "folder_url": folder_url,
+            "email": "a@example.com",
+        },
+        planfix_client=PlanfixClient(config or planfix_config()),
+        service=object(),
+        drive_config=drive_config,
+        role="writer",
+    )
+    return handler
+
+
+def test_own_folder_is_granted(world, drive_config):
+    handler = set_access(drive_config)
+
+    assert world.writes == ["grant_access"]
+    assert handler.responses[0][1]["granted_accounts"] == ["a@example.com"]
+    assert "дубль" not in handler.answer
+
+
+def test_folder_nobody_holds_is_granted(world, drive_config):
+    world.pages = [page(contact(2, url("otherFolder")), contact(3, "no link here"))]
+
+    set_access(drive_config)
+
+    assert world.writes == ["grant_access"]
+
+
+def test_holder_search_request(world, drive_config):
+    set_access(drive_config)
+
+    post_url, headers, body = world.requests[0]
+    assert post_url == "https://planfix.example.com/rest/contact/list"
+    assert headers["Authorization"] == "Bearer list-token"
+    assert body == {
+        "offset": 0,
+        "pageSize": 100,
+        "fields": "id,823",
+        "filters": [{"type": 4101, "field": 823, "operator": "notequal", "value": ""}],
+    }
+
+
+def test_foreign_folder_is_refused(world, drive_config):
+    world.pages = [page(contact(2, FOLDER_URL))]
+
+    handler = set_access(drive_config)
+
+    assert handler.answer == HELD_BY_2
+    assert world.writes == []
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        f"{FOLDER_URL}?usp=drive_link",
+        f"https://drive.google.com/drive/u/1/folders/{FOLDER}",
+        f"https://drive.google.com/open?id={FOLDER}",
+        f"{url('otherFolder')}\n{FOLDER_URL}",
+        f"{url('otherFolder')},{FOLDER_URL}",
+        f"{url('otherFolder')};{FOLDER_URL}",
+        f"{url('otherFolder')}<br>{FOLDER_URL}",
+        f'<a href="https://drive.google.com/open?usp=x&amp;id={FOLDER}">link</a>',
+        f"see https://[ {FOLDER_URL}",
+    ],
+)
+def test_holder_link_forms_are_recognised(world, drive_config, value):
+    world.pages = [page(contact(2, value))]
+
+    handler = set_access(drive_config)
+
+    assert handler.answer == HELD_BY_2
+    assert world.writes == []
+
+
+def test_holder_on_a_later_page_is_found(world, drive_config):
+    # A short page is not necessarily the last one: only an empty page ends it.
+    world.pages = [
+        page(contact(1, FOLDER_URL)),
+        page(contact(2, FOLDER_URL)),
+    ]
+
+    handler = set_access(drive_config)
+
+    assert [body["offset"] for _, _, body in world.requests] == [0, 1, 2]
+    assert handler.answer == HELD_BY_2
+    assert world.writes == []
+
+
+def test_listed_duplicate_is_granted(world, drive_config):
+    world.pages = [page(contact(1, FOLDER_URL), contact(2, FOLDER_URL))]
+
+    handler = set_access(drive_config, planfix_config(allowed=ALLOWED))
+
+    assert world.writes == ["grant_access"]
+    assert handler.answer.endswith(DUPLICATE_NOTE)
+
+
+@pytest.mark.parametrize(
+    "holders, contact_id, named",
+    [
+        ([1, 2, 3], 1, "2, 3"),  # a holder outside the list
+        ([1, 2], 4, "1, 2"),  # the requester is outside the list
+    ],
+)
+def test_contact_outside_the_list_is_refused(
+    world, drive_config, holders, contact_id, named
+):
+    world.pages = [page(*[contact(holder, FOLDER_URL) for holder in holders])]
+
+    handler = set_access(
+        drive_config, planfix_config(allowed={FOLDER: [1, 2]}), contact_id
+    )
+
+    assert handler.answer == f"Папка записана у другого клиента (контакты {named})"
+    assert world.writes == []
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        # the drive root: files.get returns no parents for it
+        {"driveId": "drive", "mimeType": FOLDER_MIME},
+        {"driveId": "drive", "parents": ["client"], "mimeType": FOLDER_MIME},
+        {"driveId": "drive", "parents": ["drive"], "mimeType": "text/plain"},
+    ],
+)
+def test_not_a_client_folder_is_refused(world, drive_config, metadata):
+    world.metadata = metadata
+
+    handler = set_access(drive_config)
+
+    assert handler.answer == (
+        "Это не клиентская папка: нужна папка клиента в корне общего диска"
+    )
+    assert world.writes == []
+
+
+def test_folder_outside_drive_keeps_its_message(world, drive_config):
+    world.metadata = {"driveId": "another", "parents": ["x"], "mimeType": FOLDER_MIME}
+
+    handler = set_access(drive_config)
+
+    assert handler.answer == translate("ru", "folder_outside_drive")
+    assert world.writes == []
+
+
+def test_without_drive_id_holders_are_still_checked(world, drive_config):
+    world.pages = [page(contact(2, FOLDER_URL))]
+
+    handler = set_access(dataclasses.replace(drive_config, drive_id=""))
+
+    assert handler.answer == HELD_BY_2
+    assert world.writes == []
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        Response({}, status=500),
+        Response({"result": "fail", "contacts": []}),
+        Response({"result": "success"}),
+        # nothing carries the field: the lookup is broken, not "nobody holds it"
+        page(),
+        page({"id": 2, "customFieldData": []}),
+    ],
+)
+def test_planfix_failure_refuses(world, drive_config, response):
+    world.pages = [response]
+
+    handler = set_access(drive_config)
+
+    assert handler.answer == translate("ru", "internal_server_error")
+    assert world.writes == []
+
+
+def test_missing_contact_list_config_refuses(world, drive_config):
+    handler = set_access(drive_config, planfix_config(contact_list=False))
+
+    assert handler.answer == translate("ru", "internal_server_error")
+    assert world.writes == []
+
+
+def share(drive_config, config=None):
+    handler = Handler()
+    share_folder.handle(
+        handler,
+        {
+            "contact_id": 1,
+            "folder_url": FOLDER_URL,
+            "email": "a@example.com",
+            "public_access": True,
+        },
+        planfix_client=PlanfixClient(config or planfix_config()),
+        service=object(),
+        drive_config=drive_config,
+        role="writer",
+    )
+    return handler
+
+
+def test_share_folder_of_own_folder_is_granted(world, drive_config):
+    share(drive_config)
+
+    assert world.writes == ["grant_access", "anyone"]
+
+
+def test_share_folder_refuses_foreign_folder(world, drive_config):
+    world.pages = [page(contact(2, FOLDER_URL))]
+
+    handler = share(drive_config)
+
+    assert handler.answer == HELD_BY_2
+    assert world.writes == []
+
+
+def test_unparseable_value_of_another_contact_blocks_nobody(world, drive_config):
+    world.pages = [page(contact(2, "see https://["), contact(1, FOLDER_URL))]
+
+    set_access(drive_config)
+
+    assert world.writes == ["grant_access"]
+
+
+def create(monkeypatch, world, drive_config, existing, config=None):
+    monkeypatch.setattr(
+        "drive_audit.http.create_client_folder.get_task_and_assignees",
+        lambda client, contact_id: (7, []),
+    )
+    monkeypatch.setattr(
+        "drive_audit.access_service.find_child_folder", lambda *args: existing
+    )
+
+    def fake_create_folder(*args):
+        world.writes.append("create_folder")
+        return {"id": "new"}
+
+    monkeypatch.setattr("drive_audit.access_service.create_folder", fake_create_folder)
+    handler = Handler()
+    create_client_folder.handle(
+        handler,
+        {"contact_id": 1, "folder_name": "Client Name"},
+        planfix_client=PlanfixClient(config or planfix_config()),
+        service=object(),
+        drive_config=drive_config,
+        role="writer",
+    )
+    return handler
+
+
+def test_create_refuses_existing_folder_of_another_client(
+    monkeypatch, world, drive_config
+):
+    world.pages = [page(contact(2, FOLDER_URL))]
+
+    handler = create(monkeypatch, world, drive_config, {"id": FOLDER})
+
+    assert handler.answer == HELD_BY_2
+    assert world.writes == []
+
+
+def test_create_reuses_own_existing_folder(monkeypatch, world, drive_config):
+    handler = create(monkeypatch, world, drive_config, {"id": FOLDER})
+
+    assert world.writes == ["grant_access"]
+    assert handler.responses[0][1]["folder_id"] == FOLDER
+
+
+def test_create_new_folder_needs_no_holder_lookup(monkeypatch, world, drive_config):
+    handler = create(monkeypatch, world, drive_config, None)
+
+    assert world.writes == ["create_folder", "grant_access"]
+    assert world.requests == []
+    assert handler.responses[0][1]["folder_id"] == "new"
+
+
+def test_share_folder_names_the_duplicate_contact(world, drive_config):
+    world.pages = [page(contact(1, FOLDER_URL), contact(2, FOLDER_URL))]
+
+    handler = share(drive_config, planfix_config(allowed=ALLOWED))
+
+    assert handler.answer.endswith(DUPLICATE_NOTE)
+
+
+def test_create_names_the_duplicate_contact(monkeypatch, world, drive_config):
+    world.pages = [page(contact(1, FOLDER_URL), contact(2, FOLDER_URL))]
+
+    handler = create(
+        monkeypatch,
+        world,
+        drive_config,
+        {"id": FOLDER},
+        planfix_config(allowed=ALLOWED),
+    )
+
+    assert handler.answer.endswith(DUPLICATE_NOTE)

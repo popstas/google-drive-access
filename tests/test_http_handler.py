@@ -23,6 +23,19 @@ class StubHandlerMixin:
         self.responses.append((status_code, payload))
 
 
+@pytest.fixture(autouse=True)
+def _own_client_folder(monkeypatch):
+    """The ownership guard has its own tests in test_client_folder_guard.py."""
+    for route in (
+        "set_client_folder_access",
+        "share_folder",
+        "create_client_folder",
+    ):
+        monkeypatch.setattr(
+            f"drive_audit.http.{route}.ensure_client_folder", lambda *args: None
+        )
+
+
 @pytest.fixture
 def drive_config():
     return DriveConfig(

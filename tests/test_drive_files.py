@@ -286,3 +286,11 @@ def test_get_file_metadata_asks_for_mime_type():
     assert files_api.get_calls[0]["fileId"] == "file1"
     assert "mimeType" in files_api.get_calls[0]["fields"]
     assert files_api.get_calls[0]["supportsAllDrives"] is True
+
+
+def test_find_child_folder_escapes_the_name_in_the_query():
+    files_api = _FakeFilesList([{"files": [{"id": "found", "name": "x"}]}])
+
+    DriveFiles(_FakeService(files_api)).find_child_folder("parent", "O'Brien \\ Co", "")
+
+    assert "name = 'O\\'Brien \\\\ Co'" in files_api.calls[0]["q"]

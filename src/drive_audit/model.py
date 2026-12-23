@@ -1,6 +1,6 @@
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 
 
 @dataclass
@@ -41,6 +41,10 @@ class PlanfixConfig:
     update_contact: PlanfixEndpointConfig
     role: str
     timeout: int = 120
+    # Without it the folder ownership check cannot run and access is refused.
+    contact_list: Optional[PlanfixEndpointConfig] = None
+    # Known duplicates: folder id -> contacts that may all hold it.
+    allowed_shared_folders: Dict[str, Set[int]] = field(default_factory=dict)
 
 
 @dataclass

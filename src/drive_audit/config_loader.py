@@ -23,6 +23,8 @@ def build_planfix_config(config_data: Dict[str, Any]) -> PlanfixConfig:
     planfix_section = config_data.get("planfix")
     if not planfix_section:
         raise ValueError("planfix configuration section is missing")
+    contact_list = planfix_section.get("contactList")
+    allowed_shared_folders = planfix_section.get("allowedSharedFolders") or {}
     return PlanfixConfig(
         get_child_tasks=PlanfixEndpointConfig(
             url=planfix_section["getChildTasks"]["url"],
@@ -42,6 +44,15 @@ def build_planfix_config(config_data: Dict[str, Any]) -> PlanfixConfig:
         ),
         role=planfix_section["role"],
         timeout=int(planfix_section.get("timeout", 120)),
+        contact_list=(
+            PlanfixEndpointConfig(url=contact_list["url"], token=contact_list["token"])
+            if contact_list
+            else None
+        ),
+        allowed_shared_folders={
+            str(folder_id): {int(contact_id) for contact_id in contact_ids}
+            for folder_id, contact_ids in allowed_shared_folders.items()
+        },
     )
 
 

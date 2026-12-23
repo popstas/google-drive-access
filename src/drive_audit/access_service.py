@@ -3,7 +3,7 @@
 import ast
 import json
 import re
-from typing import Any, Dict, List, Tuple, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 from urllib.parse import parse_qs, urlparse
 
 from googleapiclient.errors import HttpError
@@ -20,6 +20,8 @@ from .google_client import (
 from .http_utils import LocalizedError
 from .model import DriveConfig
 from .planfix_client import PlanfixClient
+
+FOLDER_MIME_TYPE = "application/vnd.google-apps.folder"
 
 
 def extract_file_id(document_url: str) -> str:
@@ -173,7 +175,7 @@ def normalize_emails(email: Union[str, List[Any], None]) -> List[str]:
 
 def ensure_folder_on_drive(
     drive_service, drive_config: DriveConfig, folder_id: str
-) -> None:
+) -> Optional[Dict[str, Any]]:
     """Refuse a folder the service account cannot manage.
 
     A folder in someone's My Drive (or on another shared drive) is visible
@@ -193,6 +195,51 @@ def ensure_folder_on_drive(
 
     if metadata.get("driveId") != drive_config.drive_id:
         raise LocalizedError("folder_outside_drive")
+    return metadata
+
+
+def ensure_client_folder(
+    planfix_client: PlanfixClient,
+    drive_service,
+    drive_config: DriveConfig,
+    folder_id: str,
+    contact_id: int,
+) -> List[int]:
+    """Refuse a folder that is not this contact's own client folder.
+
+    The folder link comes from a CRM field a manager can type anything into,
+    so call this before writing to Drive or granting anything.
+
+    Returns the ids of this contact and its known duplicates when they share
+    the folder, otherwise an empty list.
+    """
+    metadata = ensure_folder_on_drive(drive_service, drive_config, folder_id)
+
+    # Client folders sit directly in the drive root. The root itself has no
+    # parents, and granting it would open every client folder at once.
+    if metadata is not None and (
+        metadata.get("parents") != [drive_config.drive_id]
+        or metadata.get("mimeType") != FOLDER_MIME_TYPE
+    ):
+        raise LocalizedError("not_client_folder")
+
+    holders = planfix_client.find_folder_holders(folder_id)
+    others = holders - {contact_id}
+    allowed = planfix_client.allowed_shared_folders.get(folder_id, set())
+    if others and not (contact_id in allowed and holders <= allowed):
+        raise LocalizedError(
+            "folder_of_other_client",
+            contacts=", ".join(str(holder) for holder in sorted(others)),
+        )
+    return sorted(others | {contact_id}) if others else []
+
+
+def duplicate_note(handler, duplicates: List[int]) -> str:
+    """Line for the answer when the folder is shared with a duplicate contact."""
+    if not duplicates:
+        return ""
+    contacts = ", ".join(str(contact_id) for contact_id in duplicates)
+    return " \n" + handler.translate("duplicate_contact", contacts=contacts)
 
 
 def grant_access(

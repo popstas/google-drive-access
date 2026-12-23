@@ -6,6 +6,8 @@ from typing import Any, Dict
 from loguru import logger
 
 from ..access_service import (
+    duplicate_note,
+    ensure_client_folder,
     extract_folder_id,
     get_task_and_assignees,
     grant_access,
@@ -66,6 +68,9 @@ def handle(handler, payload, *, planfix_client, service, drive_config, role):
                 )
                 return
 
+        duplicates = ensure_client_folder(
+            planfix_client, service, drive_config, parent_folder_id, contact_id
+        )
         subfolder = find_child_folder(
             service, parent_folder_id, drive_config.writer_subdir, drive_config.drive_id
         )
@@ -114,7 +119,7 @@ def handle(handler, payload, *, planfix_client, service, drive_config, role):
         granted=handler._format_accounts(granted_accounts),
         existing=handler._format_accounts(existing_accounts),
         folder_url=folder_url,
-    )
+    ) + duplicate_note(handler, duplicates)
     handler.send_json(
         200,
         {

@@ -19,7 +19,7 @@ Use this skill when the user is working inside the google-drive-access repositor
 - listing drive link metadata, removing access by user, filtering permissions CSVs
 - one-off standalone scripts in the repo root (`find_*.py`, `check_compare_results.py`, `revert_merge_client_folders.py`)
 
-HTTP endpoints are out of scope for this skill — see `README.md` and `data/use-cases/http-*.md` for those.
+HTTP endpoints are out of scope for this skill — see `README.md` and `data/use-cases/http-*.md` for those. `/set_client_folder_access`, `/share_folder` and `/create_client_folder` (for an existing folder) grant access only to the contact's own client folder (needs `planfix.contactList`; duplicates in `planfix.allowedSharedFolders`).
 
 ## Quick Reference
 
