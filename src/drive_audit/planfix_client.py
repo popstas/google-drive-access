@@ -1,6 +1,6 @@
 import re
 from time import time
-from typing import Any, Callable, Dict, List, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 import requests
 from loguru import logger
@@ -14,8 +14,21 @@ _CONTACT_PAGE_SIZE = 100
 _MAX_CONTACT_PAGES = 1000
 # A full lookup takes ~15 s and the server handles one request at a time.
 _FOLDER_INDEX_TTL = 600
+_CARD_TIMEOUT = 10
 # The field is free text (several links, HTML), so ids are searched in all of it.
 _FOLDER_LINK_ID = re.compile(r"(?:/folders/|[?&;]id=)([A-Za-z0-9_-]+)")
+
+
+def _linked_folders(contact: Dict[str, Any]) -> Optional[Set[str]]:
+    """Folder ids in the contact's folder field; None when it has no such field."""
+    values = [
+        str(custom_field.get("value") or "")
+        for custom_field in contact.get("customFieldData", [])
+        if custom_field.get("field", {}).get("id") == _FOLDER_FIELD_ID
+    ]
+    if not values:
+        return None
+    return {folder for value in values for folder in _FOLDER_LINK_ID.findall(value)}
 
 
 class PlanfixClient:
@@ -122,18 +135,30 @@ class PlanfixClient:
         return self._config.denied_folders
 
     def find_folder_holders(
-        self, folder_id: str, cached_ok: Callable[[Set[int]], bool]
+        self,
+        folder_id: str,
+        cached_ok: Callable[[Set[int]], bool],
+        contact_id: Optional[int] = None,
     ) -> Set[int]:
         """Return ids of all contacts whose folder field links to folder_id.
 
-        A cached answer up to _FOLDER_INDEX_TTL old is returned only when
-        cached_ok accepts it; anything else is decided on a fresh load. A
-        failed load raises and caches nothing.
+        A cached answer is returned only when cached_ok accepts it: from a list
+        up to _FOLDER_INDEX_TTL old, or from one up to contactListMaxAgeHours old
+        when the card of contact_id, read now, links the folder. Anything else
+        is decided on a fresh load. A failed load raises and caches nothing.
         """
-        if time() - self._folder_index_time < _FOLDER_INDEX_TTL:
-            holders = set(self._folder_index.get(folder_id, ()))
-            if cached_ok(holders):
-                return holders
+        age = time() - self._folder_index_time
+        holders = set(self._folder_index.get(folder_id, ()))
+        if age < _FOLDER_INDEX_TTL and cached_ok(holders):
+            return holders
+        if (
+            contact_id is not None
+            and self._folder_index_time  # never loaded: nobody else is known
+            and age < self._config.contact_list_max_age_hours * 3600
+            and self._card_links_folder(contact_id, folder_id)
+            and cached_ok(holders | {contact_id})
+        ):
+            return holders | {contact_id}
         started = time()
         self._folder_index = self._load_folder_index()
         self._folder_index_time = started
@@ -141,9 +166,41 @@ class PlanfixClient:
         logger.debug("Folder {} is held by contacts {}", folder_id, holders)
         return holders
 
-    def forget_folder_index(self) -> None:
-        """Drop the cache after a client folder was handed to a contact."""
-        self._folder_index_time = 0.0
+    def remember_folder_holder(self, folder_id: str, contact_id: int) -> None:
+        """Record a client folder that was just handed to a contact."""
+        self._folder_index.setdefault(folder_id, set()).add(contact_id)
+        # No longer fresh enough to answer alone, still usable next to a card.
+        self._folder_index_time = min(
+            self._folder_index_time, time() - _FOLDER_INDEX_TTL
+        )
+
+    def _card_links_folder(self, contact_id: int, folder_id: str) -> bool:
+        """Whether the contact's card, read now, links folder_id.
+
+        Any failure means "not confirmed": the full list then decides.
+        """
+        endpoint = self._config.contact_list
+        if endpoint is None or not endpoint.url.endswith("/list"):
+            return False
+        try:
+            response = requests.get(
+                f"{endpoint.url[: -len('/list')]}/{contact_id}",
+                headers=self._headers(endpoint.token),
+                params={"fields": f"id,{_FOLDER_FIELD_ID}"},
+                timeout=min(_CARD_TIMEOUT, self._config.timeout),
+            )
+            response.raise_for_status()
+            data = response.json()
+            contact = data["contact"]
+            if data["result"] != "success" or contact["id"] != contact_id:
+                raise ValueError("Unexpected response for contact")
+            return folder_id in (_linked_folders(contact) or ())
+        except Exception as exc:  # pylint: disable=broad-except
+            # The type only: some requests errors quote the Authorization header.
+            logger.warning(
+                "Contact {} card not read: {}", contact_id, type(exc).__name__
+            )
+            return False
 
     def _load_folder_index(self) -> Dict[str, Set[int]]:
         """Map each linked folder id to the contacts that link to it.
@@ -189,13 +246,12 @@ class PlanfixClient:
                 return index
 
             for contact in contacts:
-                for custom_field in contact.get("customFieldData", []):
-                    if custom_field.get("field", {}).get("id") != _FOLDER_FIELD_ID:
-                        continue
-                    field_seen = True
-                    value = str(custom_field.get("value") or "")
-                    for linked_id in _FOLDER_LINK_ID.findall(value):
-                        index.setdefault(linked_id, set()).add(int(contact["id"]))
+                linked = _linked_folders(contact)
+                if linked is None:
+                    continue
+                field_seen = True
+                for linked_id in linked:
+                    index.setdefault(linked_id, set()).add(int(contact["id"]))
             # A short page is not necessarily the last one; stepping by the
             # received count can only overlap, never skip.
             offset += len(contacts)

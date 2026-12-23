@@ -92,7 +92,7 @@ def handle(handler, payload, *, planfix_client, service, drive_config, role):
         )
     answer_text += duplicate_note(handler, duplicates)
     # Planfix now writes this folder into the contact.
-    planfix_client.forget_folder_index()
+    planfix_client.remember_folder_holder(folder["id"], contact_id)
     handler.send_json(
         200,
         {

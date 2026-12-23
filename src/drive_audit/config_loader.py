@@ -29,6 +29,12 @@ def build_planfix_config(config_data: Dict[str, Any]) -> PlanfixConfig:
     # A bare string would turn into a set of characters and deny nothing.
     if not isinstance(denied_folders, list):
         raise ValueError("planfix.deniedFolders must be a list of folder ids")
+    max_list_age = planfix_section.get(
+        "contactListMaxAgeHours", PlanfixConfig.contact_list_max_age_hours
+    )
+    # A YAML bool is an int here; `not >= 0` also rejects NaN.
+    if type(max_list_age) not in (int, float) or not max_list_age >= 0:
+        raise ValueError("planfix.contactListMaxAgeHours must be a number >= 0")
     return PlanfixConfig(
         get_child_tasks=PlanfixEndpointConfig(
             url=planfix_section["getChildTasks"]["url"],
@@ -58,6 +64,7 @@ def build_planfix_config(config_data: Dict[str, Any]) -> PlanfixConfig:
             for folder_id, contact_ids in allowed_shared_folders.items()
         },
         denied_folders={str(folder_id) for folder_id in denied_folders},
+        contact_list_max_age_hours=max_list_age,
     )
 
 

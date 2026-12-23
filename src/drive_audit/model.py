@@ -46,6 +46,8 @@ class PlanfixConfig:
     timeout: int = 120
     # Without it the folder ownership check cannot run and access is refused.
     contact_list: Optional[PlanfixEndpointConfig] = None
+    # How old the contact list may be next to a fresh card; 0 - never used.
+    contact_list_max_age_hours: float = 24
     # Known duplicates: folder id -> contacts that may all hold it.
     allowed_shared_folders: Dict[str, Set[int]] = field(default_factory=dict)
     # Service folders: never granted to anyone, whatever Planfix says.
