@@ -3,7 +3,7 @@
 import ast
 import json
 import re
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Set, Tuple, Union
 from urllib.parse import parse_qs, urlparse
 
 from googleapiclient.errors import HttpError
@@ -22,6 +22,7 @@ from .model import DriveConfig
 from .planfix_client import PlanfixClient
 
 FOLDER_MIME_TYPE = "application/vnd.google-apps.folder"
+MAX_FOLDER_DEPTH = 30
 
 
 def extract_file_id(document_url: str) -> str:
@@ -226,26 +227,74 @@ def ensure_client_folder(
     ):
         raise LocalizedError("not_client_folder")
 
+    holders, foreign = folder_holders(planfix_client, folder_id, contact_id)
+    if foreign:
+        raise LocalizedError("folder_of_other_client", contacts=_join_ids(foreign))
+    others = holders - {contact_id}
+    return sorted(others | {contact_id}) if others else []
+
+
+def folder_holders(
+    planfix_client: PlanfixClient, folder_id: str, contact_id: Optional[int]
+) -> Tuple[Set[int], Set[int]]:
+    """Return the contacts linking the folder and those that bar contact_id.
+
+    A cached list is enough only to say yes: a missing or foreign holder is
+    decided on a fresh load. Without contact_id any holder is a yes.
+    """
     allowed = planfix_client.allowed_shared_folders.get(folder_id, set())
 
     def is_own(holders):
+        if contact_id is None:
+            return bool(holders)
         return contact_id in holders and (holders == {contact_id} or holders <= allowed)
 
     holders = planfix_client.find_folder_holders(folder_id, cached_ok=is_own)
-    others = holders - {contact_id}
-    if others and not (contact_id in allowed and holders <= allowed):
-        raise LocalizedError(
-            "folder_of_other_client",
-            contacts=", ".join(str(holder) for holder in sorted(others)),
-        )
-    return sorted(others | {contact_id}) if others else []
+    if contact_id is None or (contact_id in allowed and holders <= allowed):
+        return holders, set()
+    return holders, holders - {contact_id}
+
+
+def _join_ids(contact_ids) -> str:
+    return ", ".join(str(contact_id) for contact_id in sorted(contact_ids))
+
+
+def ensure_client_file(
+    planfix_client: PlanfixClient,
+    drive_service,
+    drive_config: DriveConfig,
+    parents: Optional[List[str]],
+    contact_id: Optional[int],
+) -> None:
+    """Refuse a file that is not inside a client folder (this contact's one).
+
+    Climbs from the file's parents to the folder lying directly in the drive
+    root. Anything short of reaching it refuses.
+    """
+    for _ in range(MAX_FOLDER_DEPTH):
+        if not parents or parents[0] == drive_config.drive_id:
+            break
+        folder_id = parents[0]
+        if folder_id in planfix_client.denied_folders:
+            raise LocalizedError("service_folder")
+        parents = get_file_metadata(drive_service, folder_id).get("parents")
+        if parents == [drive_config.drive_id]:
+            holders, foreign = folder_holders(planfix_client, folder_id, contact_id)
+            if not holders:
+                break
+            if foreign:
+                raise LocalizedError(
+                    "file_of_other_client", contacts=_join_ids(foreign)
+                )
+            return
+    raise LocalizedError("file_folder_without_client")
 
 
 def duplicate_note(handler, duplicates: List[int]) -> str:
     """Line for the answer when the folder is shared with a duplicate contact."""
     if not duplicates:
         return ""
-    contacts = ", ".join(str(contact_id) for contact_id in duplicates)
+    contacts = _join_ids(duplicates)
     return " \n" + handler.translate("duplicate_contact", contacts=contacts)
 
 
