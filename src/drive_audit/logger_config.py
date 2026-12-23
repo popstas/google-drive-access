@@ -41,6 +41,7 @@ def configure_logger(
             format="<green>{time:YYYY-MM-DD HH:mm:ss}</green> | <level>{level} </level> | <level>{message}</level>",
             level=log_level,
             colorize=True,
+            diagnose=False,
         )
 
     # File handler with rotation and compression
@@ -66,5 +67,6 @@ def configure_logger(
             compression=compression,
             encoding="utf-8",
             backtrace=True,
-            diagnose=True,
+            # True prints variable values, API tokens included
+            diagnose=False,
         )
