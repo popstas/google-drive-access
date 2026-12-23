@@ -739,6 +739,39 @@ def test_new_holder_does_not_replace_the_old_ones(world, drive_config, clock):
     assert world.requests
 
 
+def test_created_folder_does_not_renew_the_old_list(world, drive_config, clock):
+    client = aged_client(world, clock, age=86401)
+    client.remember_folder_holder("new", 5)
+
+    assert check(client, drive_config) == []
+    assert world.requests
+
+
+def test_card_names_a_holder_the_old_list_misses(world, clock):
+    client = aged_client(world, clock)
+    world.cards = {1: card(1, url("new"))}
+
+    assert folder_holders(client, "new", 1) == ({1}, set())
+    assert world.requests == []
+
+
+def test_list_age_is_counted_from_the_start_of_the_load(monkeypatch, world, clock):
+    client = PlanfixClient(planfix_config(contactListMaxAgeHours=0))
+    load = client._load_folder_index
+
+    def slow_load():
+        clock[0] += 30
+        return load()
+
+    monkeypatch.setattr(client, "_load_folder_index", slow_load)
+    folder_holders(client, FOLDER, 1)
+    clock[0] += 571
+    relink(world, contact(1, FOLDER_URL))
+    folder_holders(client, FOLDER, 1)
+
+    assert world.requests
+
+
 def test_card_is_not_enough_before_the_list_is_loaded(world, drive_config, clock):
     client = PlanfixClient(planfix_config())
     client.remember_folder_holder(FOLDER, 1)
