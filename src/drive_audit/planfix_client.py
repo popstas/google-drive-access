@@ -1,6 +1,6 @@
 import re
 from time import time
-from typing import Any, Dict, List, Set, Tuple
+from typing import Any, Callable, Dict, List, Set, Tuple
 
 import requests
 from loguru import logger
@@ -12,6 +12,8 @@ _FOLDER_FIELD_ID = 823
 _CONTACT_PAGE_SIZE = 100
 # Guards against an endpoint that ignores the offset: 100k contacts.
 _MAX_CONTACT_PAGES = 1000
+# A full lookup takes ~15 s and the server handles one request at a time.
+_FOLDER_INDEX_TTL = 600
 # The field is free text (several links, HTML), so ids are searched in all of it.
 _FOLDER_LINK_ID = re.compile(r"(?:/folders/|[?&;]id=)([A-Za-z0-9_-]+)")
 
@@ -20,6 +22,8 @@ class PlanfixClient:
     def __init__(self, config: PlanfixConfig):
         self._config = config
         self._manager_cache: Dict[str, Tuple[Dict[str, Any], float]] = {}
+        self._folder_index: Dict[str, Set[int]] = {}
+        self._folder_index_time = 0.0
 
     @staticmethod
     def _headers(token: str) -> Dict[str, str]:
@@ -113,18 +117,42 @@ class PlanfixClient:
     def allowed_shared_folders(self) -> Dict[str, Set[int]]:
         return self._config.allowed_shared_folders
 
-    def find_folder_holders(self, folder_id: str) -> Set[int]:
+    def find_folder_holders(
+        self, folder_id: str, cached_ok: Callable[[Set[int]], bool]
+    ) -> Set[int]:
         """Return ids of all contacts whose folder field links to folder_id.
 
+        A cached answer up to _FOLDER_INDEX_TTL old is returned only when
+        cached_ok accepts it; anything else is decided on a fresh load. A
+        failed load raises and caches nothing.
+        """
+        if time() - self._folder_index_time < _FOLDER_INDEX_TTL:
+            holders = set(self._folder_index.get(folder_id, ()))
+            if cached_ok(holders):
+                return holders
+        started = time()
+        self._folder_index = self._load_folder_index()
+        self._folder_index_time = started
+        holders = set(self._folder_index.get(folder_id, ()))
+        logger.debug("Folder {} is held by contacts {}", folder_id, holders)
+        return holders
+
+    def forget_folder_index(self) -> None:
+        """Drop the cache after a client folder was handed to a contact."""
+        self._folder_index_time = 0.0
+
+    def _load_folder_index(self) -> Dict[str, Set[int]]:
+        """Map each linked folder id to the contacts that link to it.
+
         Planfix silently ignores "contains" filters, so every contact with a
-        filled field is paged through and compared here. Any doubt about the
-        answer raises: no answer must never read as "nobody holds it".
+        filled field is paged through. Any doubt about the answer raises: no
+        answer must never read as "nobody holds it".
         """
         endpoint = self._config.contact_list
         if endpoint is None:
             raise ValueError("planfix.contactList is not configured")
 
-        holders: Set[int] = set()
+        index: Dict[str, Set[int]] = {}
         offset = 0
         field_seen = False
         for _ in range(_MAX_CONTACT_PAGES):
@@ -154,8 +182,7 @@ class PlanfixClient:
             if not contacts:
                 if not field_seen:
                     raise ValueError("Contact list returned no folder links at all")
-                logger.debug("Folder {} is held by contacts {}", folder_id, holders)
-                return holders
+                return index
 
             for contact in contacts:
                 for custom_field in contact.get("customFieldData", []):
@@ -163,8 +190,8 @@ class PlanfixClient:
                         continue
                     field_seen = True
                     value = str(custom_field.get("value") or "")
-                    if folder_id in _FOLDER_LINK_ID.findall(value):
-                        holders.add(int(contact["id"]))
+                    for linked_id in _FOLDER_LINK_ID.findall(value):
+                        index.setdefault(linked_id, set()).add(int(contact["id"]))
             # A short page is not necessarily the last one; stepping by the
             # received count can only overlap, never skip.
             offset += len(contacts)

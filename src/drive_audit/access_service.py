@@ -223,9 +223,13 @@ def ensure_client_folder(
     ):
         raise LocalizedError("not_client_folder")
 
-    holders = planfix_client.find_folder_holders(folder_id)
-    others = holders - {contact_id}
     allowed = planfix_client.allowed_shared_folders.get(folder_id, set())
+
+    def is_own(holders):
+        return contact_id in holders and (holders == {contact_id} or holders <= allowed)
+
+    holders = planfix_client.find_folder_holders(folder_id, cached_ok=is_own)
+    others = holders - {contact_id}
     if others and not (contact_id in allowed and holders <= allowed):
         raise LocalizedError(
             "folder_of_other_client",
