@@ -75,6 +75,15 @@ def test_share_file_config_reads_public_client_folder(sample_config_data):
     assert share_file_config.public_client_folder is True
 
 
+def test_share_file_config_order_folders(sample_config_data):
+    assert build_share_file_config(sample_config_data).order_folders is False
+
+    # A quoted "false" must not start opening folders.
+    for value, expected in ((True, True), ("false", False)):
+        sample_config_data["share_file"] = {"order_folders": value}
+        assert build_share_file_config(sample_config_data).order_folders is expected
+
+
 def test_missing_planfix_section_raises_value_error(sample_config_data):
     sample_config_data.pop("planfix")
 

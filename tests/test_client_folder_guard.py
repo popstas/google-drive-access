@@ -1,5 +1,6 @@
 """Access is granted only to the contact's own client folder."""
 
+import csv
 import dataclasses
 from types import SimpleNamespace
 
@@ -9,6 +10,7 @@ from googleapiclient.errors import HttpError
 from loguru import logger
 
 from drive_audit.access_service import ensure_client_folder
+from drive_audit.commands.remove_access import remove_access
 from drive_audit.config_loader import build_planfix_config
 from drive_audit.http import (
     create_client_folder,
@@ -629,7 +631,7 @@ def test_denied_folders_config():
 FILE = "file123"
 FILE_URL = f"https://docs.google.com/document/d/{FILE}/edit"
 NO_CLIENT = translate("ru", "file_folder_without_client")
-FILE_OF_2 = "Файл лежит в папке другого клиента (контакты 2)"
+FILE_OF_2 = "Ссылка ведёт в папку другого клиента (контакты 2)"
 SHARED = translate("ru", "share_file_shared", days=90, role="commenter")
 
 
@@ -870,3 +872,213 @@ def test_body_that_is_not_an_object_gets_an_answer(drive_config):
     )
 
     assert handler.answer == translate("ru", "internal_server_error")
+
+
+# --- /share_file with a link to the folder of one order ---
+
+ORDER = "orderFolder"
+FOLDER_SHARED = "Папка открыта по ссылке на просмотр"
+
+
+@pytest.fixture
+def order(monkeypatch, tmp_path, world, tree, drive_config):
+    """The order's folder: client folder / sub / orderFolder with one document."""
+    tree[ORDER] = "sub"
+    world.subfolders, world.created = {}, []
+    monkeypatch.setattr(
+        "drive_audit.access_service.has_subfolders",
+        lambda service, folder_id, drive_id: world.subfolders[(folder_id, drive_id)],
+    )
+    world.subfolders[(ORDER, "drive")] = False
+    monkeypatch.setattr(
+        "drive_audit.http.share_file.create_anyone_permission",
+        lambda service, file_id, role, expires: world.created.append(
+            (file_id, role, expires, shares(tmp_path))
+        ),
+    )
+    drive_config.output_dir = str(tmp_path)
+    return tmp_path
+
+
+def shares(folder):
+    path = folder / "shared_folders.csv"
+    if not path.exists():
+        return []
+    with path.open(encoding="utf-8", newline="") as handle:
+        return list(csv.DictReader(handle))
+
+
+def share_order(drive_config, folder_id=ORDER, enabled=True, config=None, **payload):
+    handler = Handler()
+    share_file.handle(
+        handler,
+        {"document_url": url(folder_id) + "?usp=sharing", "contact_id": 1, **payload},
+        planfix_client=PlanfixClient(config or planfix_config()),
+        service=object(),
+        drive_config=drive_config,
+        share_file_config=ShareFileConfig(
+            days=90, role="commenter", order_folders=enabled
+        ),
+    )
+    return handler
+
+
+def assert_folder_refused(world, order, handler, answer):
+    assert handler.answer == answer
+    assert world.created == []
+    assert world.permission_reads == []
+    assert shares(order) == []
+
+
+def test_order_folder_is_opened_for_viewing(world, order, drive_config):
+    handler = share_order(drive_config)
+
+    assert handler.answer == FOLDER_SHARED
+    [(file_id, role, expires, rows_before_grant)] = world.created
+    # A folder link cannot expire, whatever share_file.days says.
+    assert (file_id, role, expires) == (ORDER, "reader", None)
+    # Written before the grant: no open folder may be missing from the list.
+    assert rows_before_grant == shares(order)
+    [row] = shares(order)
+    assert row["file_id"] == ORDER
+    assert row["contact_id"] == "1"
+    assert row["shared_at"]
+
+
+def test_order_folders_are_refused_until_enabled(world, order, drive_config):
+    handler = share_order(drive_config, enabled=False)
+
+    answer = translate("ru", "share_file_is_folder")
+    assert_folder_refused(world, order, handler, answer)
+    assert world.requests == []
+
+
+@pytest.mark.parametrize(
+    "enabled, key",
+    [(True, "folder_outside_drive"), (False, "share_file_outside_drive")],
+)
+def test_order_folder_outside_the_drive_is_refused(
+    monkeypatch, world, order, drive_config, enabled, key
+):
+    monkeypatch.setattr(
+        "drive_audit.http.share_file.get_file_metadata",
+        lambda *args: {"driveId": None, "parents": ["x"], "mimeType": FOLDER_MIME},
+    )
+
+    handler = share_order(drive_config, enabled=enabled)
+
+    assert_folder_refused(world, order, handler, translate("ru", key))
+
+
+def test_trashed_order_folder_is_refused(monkeypatch, world, order, drive_config):
+    # Its subfolders are trashed with it, so the subfolder check cannot see them.
+    trashed = {"driveId": "drive", "parents": ["sub"], "mimeType": FOLDER_MIME}
+    monkeypatch.setattr(
+        "drive_audit.http.share_file.get_file_metadata",
+        lambda *args: {**trashed, "trashed": True},
+    )
+
+    answer = translate("ru", "folder_not_found")
+    assert_folder_refused(world, order, share_order(drive_config), answer)
+
+
+@pytest.mark.parametrize("contact_id", ["", None])
+def test_order_folder_needs_a_contact(world, order, drive_config, contact_id):
+    handler = share_order(drive_config, contact_id=contact_id)
+
+    answer = translate("ru", "share_folder_without_contact")
+    assert_folder_refused(world, order, handler, answer)
+
+
+def test_client_folder_itself_is_not_opened(world, order, drive_config):
+    handler = share_order(drive_config, folder_id=FOLDER)
+
+    answer = translate("ru", "share_folder_is_client_folder")
+    assert_folder_refused(world, order, handler, answer)
+
+
+def test_drive_root_is_not_opened(world, order, tree, drive_config):
+    tree["drive"] = None
+
+    root = "https://drive.google.com/open?id=drive"
+    handler = share_order(drive_config, document_url=root)
+
+    assert_folder_refused(world, order, handler, NO_CLIENT)
+
+
+def test_order_folder_of_another_client_is_refused(world, order, drive_config):
+    world.pages = [page(contact(2, FOLDER_URL))]
+
+    assert_folder_refused(world, order, share_order(drive_config), FILE_OF_2)
+
+
+def test_order_folder_nobody_holds_is_refused(world, order, drive_config):
+    world.pages = [page(contact(1, url("otherFolder")))]
+
+    assert_folder_refused(world, order, share_order(drive_config), NO_CLIENT)
+
+
+@pytest.mark.parametrize("denied", [ORDER, "sub", FOLDER])
+def test_order_folder_under_a_service_folder_is_refused(
+    world, order, drive_config, denied
+):
+    handler = share_order(drive_config, config=planfix_config(denied=[denied]))
+
+    assert_folder_refused(world, order, handler, SERVICE_FOLDER)
+
+
+def test_folder_with_subfolders_is_refused(world, order, drive_config):
+    world.subfolders[(ORDER, "drive")] = True
+
+    answer = translate("ru", "share_folder_has_subfolders")
+    assert_folder_refused(world, order, share_order(drive_config), answer)
+
+
+def test_open_order_folder_is_left_as_is(world, order, drive_config):
+    world.permissions = [{"type": "anyone", "role": "commenter"}]
+
+    handler = share_order(drive_config)
+
+    assert handler.answer == "Папка уже открыта по ссылке с ролью commenter"
+    assert world.created == []
+    assert shares(order) == []
+
+
+def test_folder_stays_closed_when_the_list_cannot_be_written(
+    world, order, drive_config
+):
+    drive_config.output_dir = str(order / "missing")
+
+    handler = share_order(drive_config)
+
+    assert handler.answer == translate("ru", "internal_server_error")
+    assert world.created == []
+
+
+def test_list_of_opened_folders_closes_them(monkeypatch, world, order, drive_config):
+    share_order(drive_config)
+    world.requests.clear()
+    share_order(drive_config)
+    deleted = []
+    monkeypatch.setitem(
+        remove_access.__globals__,
+        "delete_permission",
+        lambda service, file_id, permission_id: deleted.append((file_id, permission_id))
+        or "deleted",
+    )
+
+    remove_access(object(), drive_config, csv_file=order / "shared_folders.csv")
+
+    assert deleted == [(ORDER, "anyoneWithLink")] * 2
+
+
+def test_folder_stays_closed_when_subfolders_cannot_be_listed(
+    monkeypatch, world, order, drive_config
+):
+    def fail(*args):
+        raise HttpError(SimpleNamespace(status=500, reason="Backend error"), b"no")
+
+    monkeypatch.setattr("drive_audit.access_service.has_subfolders", fail)
+
+    answer = translate("ru", "internal_server_error")
+    assert_folder_refused(world, order, share_order(drive_config), answer)

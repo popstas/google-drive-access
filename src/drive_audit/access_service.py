@@ -16,6 +16,7 @@ from .google_client import (
     find_child_folder,
     get_file_metadata,
     get_file_permissions,
+    has_subfolders,
 )
 from .http_utils import LocalizedError
 from .model import DriveConfig
@@ -288,6 +289,30 @@ def ensure_client_file(
                 )
             return
     raise LocalizedError("file_folder_without_client")
+
+
+def ensure_order_folder(
+    planfix_client: PlanfixClient,
+    drive_service,
+    drive_config: DriveConfig,
+    folder_id: str,
+    parents: Optional[List[str]],
+    contact_id: Optional[int],
+) -> None:
+    """Refuse a folder that is not the folder of one order of this contact.
+
+    A link opens the whole tree, so the client folder itself and a folder with
+    subfolders (say, every article of the client) are refused.
+    """
+    if contact_id is None:
+        raise LocalizedError("share_folder_without_contact")
+    if folder_id in planfix_client.denied_folders:
+        raise LocalizedError("service_folder")
+    if parents == [drive_config.drive_id]:
+        raise LocalizedError("share_folder_is_client_folder")
+    ensure_client_file(planfix_client, drive_service, drive_config, parents, contact_id)
+    if has_subfolders(drive_service, folder_id, drive_config.drive_id):
+        raise LocalizedError("share_folder_has_subfolders")
 
 
 def duplicate_note(handler, duplicates: List[int]) -> str:

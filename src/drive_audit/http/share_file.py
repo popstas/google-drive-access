@@ -1,16 +1,24 @@
 """Route handler for sharing a file via 'anyone with the link'.
 
-Only documents are shared: a folder link is refused, because an `anyone`
-permission on a folder opens its whole tree and never expires.
+An `anyone` permission on a folder opens its whole tree and never expires, so
+a folder link is refused unless `share_file.order_folders` is on, and then only
+the folder of one order is opened, view only.
 """
 
+import csv
 import traceback
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 from googleapiclient.errors import HttpError
 from loguru import logger
 
-from ..access_service import ensure_client_file, extract_file_id
+from ..access_service import (
+    FOLDER_MIME_TYPE,
+    ensure_client_file,
+    ensure_order_folder,
+    extract_file_id,
+)
 from ..google_client import (
     create_anyone_permission,
     get_file_metadata,
@@ -18,7 +26,29 @@ from ..google_client import (
 )
 from ..http_utils import LocalizedError
 
-FOLDER_MIME = "application/vnd.google-apps.folder"
+SHARED_FOLDERS_CSV = "shared_folders.csv"
+
+
+def _record_shared_folder(output_dir: str, folder_id: str, contact_id: int) -> None:
+    """List the folder in the CSV that the remove_access command closes links by."""
+    row = {
+        "shared_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "contact_id": contact_id,
+        "file_id": folder_id,
+        "permission_id": "anyoneWithLink",  # Drive's constant id of this permission
+        "permission_email": "",
+        "permission_type": "anyone",
+        "role": "reader",
+        "inherited": "False",
+        "inherited_from_id": "",
+    }
+    with (Path(output_dir) / SHARED_FOLDERS_CSV).open(
+        "a", encoding="utf-8", newline=""
+    ) as handle:
+        writer = csv.DictWriter(handle, fieldnames=list(row))
+        if handle.tell() == 0:
+            writer.writeheader()
+        writer.writerow(row)
 
 
 def handle(
@@ -60,16 +90,18 @@ def handle(
                 return
             raise
 
+        is_folder = metadata.get("mimeType") == FOLDER_MIME_TYPE
         if metadata.get("driveId") != drive_config.drive_id:
-            handler.send_json(
-                200, {"answer": handler.translate("share_file_outside_drive")}
-            )
+            key = "share_file_outside_drive"
+            if is_folder and share_file_config.order_folders:
+                key = "folder_outside_drive"
+            handler.send_json(200, {"answer": handler.translate(key)})
             return
 
         # A folder shared with `anyone` exposes everything inside it, now and
         # later, and the permission cannot expire. That is the leak found on
-        # 15.08.2026 in client folders, so refuse folder links outright.
-        if metadata.get("mimeType") == FOLDER_MIME:
+        # 15.08.2026 in client folders, so folder links are off by default.
+        if is_folder and not share_file_config.order_folders:
             handler.send_json(
                 200, {"answer": handler.translate("share_file_is_folder")}
             )
@@ -79,7 +111,16 @@ def handle(
         # not be reported as shared. Parents only, so a traceback logged from
         # this line carries no file name.
         parents = metadata.get("parents")
-        ensure_client_file(planfix_client, service, drive_config, parents, contact_id)
+        if is_folder:
+            if metadata.get("trashed"):
+                raise LocalizedError("folder_not_found")
+            ensure_order_folder(
+                planfix_client, service, drive_config, file_id, parents, contact_id
+            )
+        else:
+            ensure_client_file(
+                planfix_client, service, drive_config, parents, contact_id
+            )
 
         permissions = get_file_permissions(service, file_id)
         anyone_perm = next((p for p in permissions if p.get("type") == "anyone"), None)
@@ -88,11 +129,23 @@ def handle(
                 200,
                 {
                     "answer": handler.translate(
-                        "share_file_already_shared",
+                        (
+                            "share_folder_already_shared"
+                            if is_folder
+                            else "share_file_already_shared"
+                        ),
                         role=anyone_perm.get("role", "unknown"),
                     )
                 },
             )
+            return
+
+        if is_folder:
+            # Recorded first: a row without a permission is harmless, an open
+            # folder missing from the list would never be closed.
+            _record_shared_folder(drive_config.output_dir, file_id, contact_id)
+            create_anyone_permission(service, file_id, "reader", None)
+            handler.send_json(200, {"answer": handler.translate("share_folder_shared")})
             return
 
         role = share_file_config.role

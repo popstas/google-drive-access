@@ -67,6 +67,9 @@ def build_share_file_config(config_data: Dict[str, Any]) -> ShareFileConfig:
         days=int(section.get("days", 90)),
         role=str(section.get("role", "commenter")),
         public_client_folder=bool(section.get("public_client_folder", False)),
+        order_folders=_parse_bool(
+            section.get("order_folders", False), "share_file.order_folders"
+        ),
     )
 
 
