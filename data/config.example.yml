@@ -94,6 +94,9 @@ planfix:
   # Both the requester and every holder must be listed.
   allowedSharedFolders: {}
   #   EXAMPLE_FOLDER_ID: [101, 102]
+  # Service folders in the drive root: access to them is always refused.
+  deniedFolders: []
+  #   - EXAMPLE_SERVICE_FOLDER_ID
   role: "writer"
   timeout: 120  # Request timeout in seconds
 

@@ -25,6 +25,10 @@ def build_planfix_config(config_data: Dict[str, Any]) -> PlanfixConfig:
         raise ValueError("planfix configuration section is missing")
     contact_list = planfix_section.get("contactList")
     allowed_shared_folders = planfix_section.get("allowedSharedFolders") or {}
+    denied_folders = planfix_section.get("deniedFolders") or []
+    # A bare string would turn into a set of characters and deny nothing.
+    if not isinstance(denied_folders, list):
+        raise ValueError("planfix.deniedFolders must be a list of folder ids")
     return PlanfixConfig(
         get_child_tasks=PlanfixEndpointConfig(
             url=planfix_section["getChildTasks"]["url"],
@@ -53,6 +57,7 @@ def build_planfix_config(config_data: Dict[str, Any]) -> PlanfixConfig:
             str(folder_id): {int(contact_id) for contact_id in contact_ids}
             for folder_id, contact_ids in allowed_shared_folders.items()
         },
+        denied_folders={str(folder_id) for folder_id in denied_folders},
     )
 
 
