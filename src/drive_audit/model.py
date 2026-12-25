@@ -13,7 +13,7 @@ class ShareFileConfig:
     # serviced folder would stay publicly reachable forever.
     public_client_folder: bool = False
     # Whether /share_file opens the folder of one order to anyone with the link
-    # (view only). Off: a folder link is refused.
+    # (for commenting). Off: a folder link is refused.
     order_folders: bool = False
 
 

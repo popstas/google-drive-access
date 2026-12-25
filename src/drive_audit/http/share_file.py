@@ -2,7 +2,7 @@
 
 An `anyone` permission on a folder opens its whole tree and never expires, so
 a folder link is refused unless `share_file.order_folders` is on, and then only
-the folder of one order or of translations is opened, view only.
+the folder of one order or of translations is opened, for commenting.
 """
 
 import traceback
@@ -27,6 +27,7 @@ from ..google_client import (
 from ..http_utils import LocalizedError
 
 SHARED_FOLDERS_CSV = "shared_folders.csv"
+FOLDER_ROLE = "commenter"
 
 
 def _record_shared_folder(output_dir: str, folder_id: str, contact_id: int) -> None:
@@ -41,7 +42,7 @@ def _record_shared_folder(output_dir: str, folder_id: str, contact_id: int) -> N
             permission_id="anyoneWithLink",  # Drive's constant id of this permission
             permission_email="",
             permission_type="anyone",
-            role="reader",
+            role=FOLDER_ROLE,
         )
 
 
@@ -118,7 +119,8 @@ def handle(
 
         permissions = get_file_permissions(service, file_id)
         anyone_perm = next((p for p in permissions if p.get("type") == "anyone"), None)
-        if anyone_perm:
+        # A folder link that only lets view is raised to FOLDER_ROLE below.
+        if anyone_perm and not (is_folder and anyone_perm.get("role") == "reader"):
             handler.send_json(
                 200,
                 {
@@ -138,7 +140,7 @@ def handle(
             # Recorded first: a row without a permission is harmless, an open
             # folder missing from the list would never be closed.
             _record_shared_folder(drive_config.output_dir, file_id, contact_id)
-            create_anyone_permission(service, file_id, "reader", None)
+            create_anyone_permission(service, file_id, FOLDER_ROLE, None)
             handler.send_json(200, {"answer": handler.translate("share_folder_shared")})
             return
 
