@@ -6,6 +6,7 @@ from pathlib import Path
 from loguru import logger
 
 from ..access_service import (
+    TRANSLATIONS_FOLDER,
     duplicate_note,
     ensure_client_folder,
     extract_folder_id,
@@ -20,7 +21,6 @@ from ..google_client import (
 )
 from ..http_utils import LocalizedError
 
-TRANSLATIONS_FOLDER = "Переводы"
 # Its own file: shared_folders.csv is closed as a whole as the list of link shares.
 ORDER_FOLDERS_CSV = "order_folders.csv"
 EDITOR_ROLES = {"writer", "fileOrganizer", "organizer"}

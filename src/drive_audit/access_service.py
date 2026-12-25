@@ -26,6 +26,7 @@ from .planfix_client import PlanfixClient
 
 FOLDER_MIME_TYPE = "application/vnd.google-apps.folder"
 MAX_FOLDER_DEPTH = 30
+TRANSLATIONS_FOLDER = "Переводы"
 
 
 def extract_file_id(document_url: str) -> str:
@@ -323,6 +324,35 @@ def ensure_client_file(
     raise LocalizedError("file_folder_without_client")
 
 
+def _is_translation_folder(
+    drive_service, drive_config: DriveConfig, folder_id: str
+) -> bool:
+    """`<client folder>/Переводы` or `<client folder>/Переводы/<task number>`.
+
+    The name alone is not enough: whoever has a grant on another first-level
+    folder can rename it. So "Переводы" must also carry no grant of its own.
+    """
+    folder = get_file_metadata(drive_service, folder_id)
+    if folder.get("name", "").isdecimal():
+        folder_id = folder["parents"][0]
+        folder = get_file_metadata(drive_service, folder_id)
+    if folder.get("name") != TRANSLATIONS_FOLDER:
+        return False
+    client = get_file_metadata(drive_service, folder["parents"][0])
+    if client.get("parents") != [drive_config.drive_id]:
+        return False
+    permissions = get_file_permissions(drive_service, folder_id)
+    # An empty list is a failed request: a shared drive folder always has members.
+    return bool(permissions) and all(
+        (permission.get("type"), permission.get("role")) == ("anyone", "reader")
+        or all(
+            detail.get("inherited")
+            for detail in permission.get("permissionDetails") or [{}]
+        )
+        for permission in permissions
+    )
+
+
 def ensure_order_folder(
     planfix_client: PlanfixClient,
     drive_service,
@@ -334,7 +364,8 @@ def ensure_order_folder(
     """Refuse a folder that is not the folder of one order of this contact.
 
     A link opens the whole tree, so the client folder itself and a folder with
-    subfolders (say, every article of the client) are refused.
+    subfolders (say, every article of the client) are refused. The folders of
+    translations may have subfolders.
     """
     if contact_id is None:
         raise LocalizedError("share_folder_without_contact")
@@ -343,7 +374,9 @@ def ensure_order_folder(
     if parents == [drive_config.drive_id]:
         raise LocalizedError("share_folder_is_client_folder")
     ensure_client_file(planfix_client, drive_service, drive_config, parents, contact_id)
-    if has_subfolders(drive_service, folder_id, drive_config.drive_id):
+    if has_subfolders(
+        drive_service, folder_id, drive_config.drive_id
+    ) and not _is_translation_folder(drive_service, drive_config, folder_id):
         raise LocalizedError("share_folder_has_subfolders")
 
 

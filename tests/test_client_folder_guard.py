@@ -1285,3 +1285,105 @@ def test_folder_stays_closed_when_subfolders_cannot_be_listed(
 
     answer = translate("ru", "internal_server_error")
     assert_folder_refused(world, order, share_order(drive_config), answer)
+
+
+# --- the folder of translations may hold subfolders ---
+
+MEMBER = {"type": "user", "permissionDetails": [{"inherited": True}]}
+DIRECT = {"type": "user", "permissionDetails": [{"inherited": False}]}
+LINK = {"type": "anyone", "role": "reader"}
+
+
+@pytest.fixture
+def translations(monkeypatch, world, order, drive_config):
+    """Folders with subfolders, by name; `grants` are those of each folder."""
+    nodes = {
+        FOLDER: ("Client", "drive"),
+        "tr": ("Переводы", FOLDER),
+        "tr555": ("555", "tr"),
+        "notes": ("Черновики", "tr"),
+        "articles": ("Научные статьи", FOLDER),
+        "nested": ("Переводы", "articles"),
+        "nested555": ("555", "nested"),
+        "year": ("2026", FOLDER),
+    }
+
+    def metadata(service, item_id):
+        name, parent = nodes[item_id]
+        return {
+            "driveId": "drive",
+            "name": name,
+            "mimeType": FOLDER_MIME,
+            "parents": [parent],
+        }
+
+    grants = {"tr": [MEMBER]}
+    for module in ("access_service", "http.share_file"):
+        monkeypatch.setattr(f"drive_audit.{module}.get_file_metadata", metadata)
+    monkeypatch.setattr(
+        "drive_audit.access_service.get_file_permissions",
+        lambda service, file_id: grants.get(file_id, [MEMBER]),
+    )
+    monkeypatch.setattr(
+        "drive_audit.http.share_file.get_file_permissions", lambda *args: []
+    )
+    for node in nodes:
+        world.subfolders[(node, "drive")] = True
+    return grants
+
+
+@pytest.mark.parametrize("folder_id", ["tr", "tr555"])
+@pytest.mark.parametrize("grants", [[MEMBER], [MEMBER, LINK]])
+def test_translation_folder_with_subfolders_is_opened(
+    world, translations, drive_config, folder_id, grants
+):
+    translations["tr"] = grants
+
+    handler = share_order(drive_config, folder_id=folder_id)
+
+    assert handler.answer == FOLDER_SHARED
+    assert [created[:2] for created in world.created] == [(folder_id, "reader")]
+
+
+@pytest.mark.parametrize(
+    "folder_id", ["articles", "notes", "nested", "nested555", "year"]
+)
+def test_other_folder_with_subfolders_is_refused(
+    world, order, translations, drive_config, folder_id
+):
+    handler = share_order(drive_config, folder_id=folder_id)
+
+    answer = translate("ru", "share_folder_has_subfolders")
+    assert_folder_refused(world, order, handler, answer)
+
+
+@pytest.mark.parametrize("folder_id", ["tr", "tr555"])
+@pytest.mark.parametrize(
+    "grants",
+    [
+        [MEMBER, DIRECT],
+        [MEMBER, {"type": "anyone", "role": "writer"}],
+        [{"type": "user"}],
+        [],  # the permission list failed
+    ],
+)
+def test_renamed_folder_is_not_taken_for_translations(
+    world, order, translations, drive_config, folder_id, grants
+):
+    # Whoever may rename another first-level folder holds a grant on it.
+    translations["tr"] = grants
+
+    handler = share_order(drive_config, folder_id=folder_id)
+
+    answer = translate("ru", "share_folder_has_subfolders")
+    assert_folder_refused(world, order, handler, answer)
+
+
+def test_translation_folder_of_another_client_is_refused(
+    world, order, translations, drive_config
+):
+    world.pages = [page(contact(2, FOLDER_URL))]
+
+    handler = share_order(drive_config, folder_id="tr555")
+
+    assert_folder_refused(world, order, handler, FILE_OF_2)
