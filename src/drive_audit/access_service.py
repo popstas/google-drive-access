@@ -344,7 +344,10 @@ def _is_translation_folder(
     permissions = get_file_permissions(drive_service, folder_id)
     # An empty list is a failed request: a shared drive folder always has members.
     return bool(permissions) and all(
-        (permission.get("type"), permission.get("role")) == ("anyone", "reader")
+        (
+            permission.get("type") == "anyone"
+            and permission.get("role") in ("reader", "commenter")
+        )
         or all(
             detail.get("inherited")
             for detail in permission.get("permissionDetails") or [{}]

@@ -1080,7 +1080,7 @@ def test_body_that_is_not_an_object_gets_an_answer(drive_config):
 # --- /share_file with a link to the folder of one order ---
 
 ORDER = "orderFolder"
-FOLDER_SHARED = "Папка открыта по ссылке на просмотр"
+FOLDER_SHARED = "Папка открыта по ссылке на комментирование"
 
 
 @pytest.fixture
@@ -1133,17 +1133,18 @@ def assert_folder_refused(world, order, handler, answer):
     assert shares(order) == []
 
 
-def test_order_folder_is_opened_for_viewing(world, order, drive_config):
+def test_order_folder_is_opened_for_commenting(world, order, drive_config):
     handler = share_order(drive_config)
 
     assert handler.answer == FOLDER_SHARED
     [(file_id, role, expires, rows_before_grant)] = world.created
     # A folder link cannot expire, whatever share_file.days says.
-    assert (file_id, role, expires) == (ORDER, "reader", None)
+    assert (file_id, role, expires) == (ORDER, "commenter", None)
     # Written before the grant: no open folder may be missing from the list.
     assert rows_before_grant == shares(order)
     [row] = shares(order)
     assert row["file_id"] == ORDER
+    assert row["role"] == "commenter"
     assert row["contact_id"] == "1"
     assert row["shared_at"]
 
@@ -1237,12 +1238,13 @@ def test_folder_with_subfolders_is_refused(world, order, drive_config):
     assert_folder_refused(world, order, share_order(drive_config), answer)
 
 
-def test_open_order_folder_is_left_as_is(world, order, drive_config):
-    world.permissions = [{"type": "anyone", "role": "commenter"}]
+@pytest.mark.parametrize("role", ["commenter", "writer"])
+def test_open_order_folder_is_left_as_is(world, order, drive_config, role):
+    world.permissions = [{"type": "anyone", "role": role}]
 
     handler = share_order(drive_config)
 
-    assert handler.answer == "Папка уже открыта по ссылке с ролью commenter"
+    assert handler.answer == f"Папка уже открыта по ссылке с ролью {role}"
     assert world.created == []
     assert shares(order) == []
 
@@ -1287,11 +1289,22 @@ def test_folder_stays_closed_when_subfolders_cannot_be_listed(
     assert_folder_refused(world, order, share_order(drive_config), answer)
 
 
+def test_folder_open_for_viewing_is_raised_to_commenting(world, order, drive_config):
+    world.permissions = [{"type": "anyone", "role": "reader"}]
+
+    handler = share_order(drive_config)
+
+    assert handler.answer == FOLDER_SHARED
+    assert [created[:3] for created in world.created] == [(ORDER, "commenter", None)]
+    assert [row["role"] for row in shares(order)] == ["commenter"]
+
+
 # --- the folder of translations may hold subfolders ---
 
 MEMBER = {"type": "user", "permissionDetails": [{"inherited": True}]}
 DIRECT = {"type": "user", "permissionDetails": [{"inherited": False}]}
 LINK = {"type": "anyone", "role": "reader"}
+COMMENT_LINK = {"type": "anyone", "role": "commenter"}
 
 
 @pytest.fixture
@@ -1333,7 +1346,7 @@ def translations(monkeypatch, world, order, drive_config):
 
 
 @pytest.mark.parametrize("folder_id", ["tr", "tr555"])
-@pytest.mark.parametrize("grants", [[MEMBER], [MEMBER, LINK]])
+@pytest.mark.parametrize("grants", [[MEMBER], [MEMBER, LINK], [MEMBER, COMMENT_LINK]])
 def test_translation_folder_with_subfolders_is_opened(
     world, translations, drive_config, folder_id, grants
 ):
@@ -1342,7 +1355,7 @@ def test_translation_folder_with_subfolders_is_opened(
     handler = share_order(drive_config, folder_id=folder_id)
 
     assert handler.answer == FOLDER_SHARED
-    assert [created[:2] for created in world.created] == [(folder_id, "reader")]
+    assert [created[:2] for created in world.created] == [(folder_id, "commenter")]
 
 
 @pytest.mark.parametrize(
