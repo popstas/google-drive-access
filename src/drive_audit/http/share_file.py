@@ -2,7 +2,7 @@
 
 An `anyone` permission on a folder opens its whole tree and never expires, so
 a folder link is refused unless `share_file.order_folders` is on, and then only
-the folder of one order is opened, view only.
+the folder of one order or of translations is opened, view only.
 """
 
 import traceback
